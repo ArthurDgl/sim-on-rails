@@ -1,7 +1,9 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
+[System.Serializable]
 public class LogicalTrain
 {
     public List<TrainStation> schedule;
@@ -11,6 +13,8 @@ public class LogicalTrain
     public List<Ressource> ressources = new List<Ressource>();
     public int passengerCapacity = 3;
     public int containerCapacity = 2;
+
+    public Action onTrainLaunched;
 
     public LogicalTrain(List<TrainStation> stations)
     {
@@ -76,6 +80,8 @@ public class LogicalTrain
 
     IEnumerator takeOn<T>(List<T> ressourceList, int ressourceCapacity) where T : Ressource
     {
+        if (ressourceList == null) yield break;
+
         int loadedCount = 0;
         foreach (Ressource r in ressources)
         {
@@ -104,14 +110,20 @@ public class LogicalTrain
         }
     }
 
+    public int getNextStationIndex()
+    {
+        return (currentStationIndex + 1) % schedule.Count;
+    }
+
     void next()
     {
-        currentStationIndex = (currentStationIndex + 1) % schedule.Count;
+        currentStationIndex = getNextStationIndex();
         currentStation = schedule[currentStationIndex];
     }
 
     void launchTrain()
     {
-        Debug.Log("Train launched from " + currentStation.name + " to " + schedule[(currentStationIndex + 1) % schedule.Count].name);
+        Debug.Log("Train launched from " + currentStation.name + " to " + schedule[getNextStationIndex()].name);
+        onTrainLaunched?.Invoke();
     }
 }

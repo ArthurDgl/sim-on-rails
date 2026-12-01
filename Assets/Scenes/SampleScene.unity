@@ -662,6 +662,115 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &978030078
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 978030081}
+  - component: {fileID: 978030080}
+  - component: {fileID: 978030079}
+  m_Layer: 0
+  m_Name: FinalTrain
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &978030079
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 978030078}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 428ee89b345799e27a12c09735d23cc4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::TrainVisuals
+  locomotivePrefab: {fileID: 2345134398676010016, guid: 5769f7dc1debcb7609d19f097e6c887e, type: 3}
+  carPrefab: {fileID: 7248108964622092996, guid: e69aa094662b62355980b711b8c65ee8, type: 3}
+--- !u!114 &978030080
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 978030078}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9bedde97f017a3c2892cf630ad51e789, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ScheduledTrain
+  splineManager: {fileID: 413440687}
+  attached: 0
+  history:
+    splineIndices: 
+    isReversed: 
+  currentT: 0
+  velocity: 0
+  acceleration: 0
+  mass: 1000
+  damping: 0.05
+  autoDrive: 0
+  throttle: 0
+  maxThrottle: 50000
+  brake: 0
+  maxBrake: 500
+  brakeStoppingVelocity: 0.5
+  maxStoppingDistanceMargin: 5
+  minStoppingDistanceMargin: 0.2
+  carLength: 15
+  pathFollowing:
+    path: []
+    pathStops: []
+  goal:
+    splineIndex: 0
+    isGoingForward: 0
+  realGoal:
+    position:
+      splineIndex: 0
+      isGoingForward: 0
+    stopT: 0
+  numberOfCars: 10
+  carSpacing: 16
+  schedule:
+  - name: S1
+    splineIndex: 0
+    isReversed: 0
+    stationT: 0.5
+  - name: S2
+    splineIndex: 1
+    isReversed: 0
+    stationT: 0.5
+  logicalTrain:
+    schedule: []
+    currentStation:
+      name: 
+      splineIndex: 0
+      isReversed: 0
+      stationT: 0
+    passengerCapacity: 3
+    containerCapacity: 2
+--- !u!4 &978030081
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 978030078}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -0.34642, y: -0.178, z: 0.30831}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &980857999
 GameObject:
   m_ObjectHideFlags: 0
@@ -792,7 +901,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &1194421470
 Transform:
   m_ObjectHideFlags: 0
@@ -836,7 +945,7 @@ MonoBehaviour:
   brake: 0
   maxBrake: 500
   brakeStoppingVelocity: 0.1
-  maxStoppingDistanceMargin: 1
+  maxStoppingDistanceMargin: 5
   minStoppingDistanceMargin: 0.2
   carLength: 15
   pathFollowing:
@@ -934,3 +1043,4 @@ SceneRoots:
   - {fileID: 413440688}
   - {fileID: 1194421470}
   - {fileID: 980858003}
+  - {fileID: 978030081}

@@ -39,6 +39,12 @@ public struct PathStop
         this.stopT = stopT;
     }
 
+    public PathStop(TrainStation station)
+    {
+        this.position = new PathPosition(station.splineIndex, !station.isReversed);
+        this.stopT = station.stationT;
+    }
+
     public PathStop Default()
     {
         return new PathStop(new PathPosition().Default(), 0f);
@@ -275,7 +281,7 @@ public class Train : MonoBehaviour
         }
     }
 
-    void InitializeHistory(int currentSplineIndex, bool reversed = false)
+    public void InitializeHistory(int currentSplineIndex, bool reversed = false)
     {
         history.splineIndices.Clear();
         history.isReversed.Clear();
@@ -363,7 +369,6 @@ public class Train : MonoBehaviour
     public (float throttle, float brake) AutoDriveTo(float distanceToTarget)
     {
         float stoppingDistance = EstimateStoppingDistance() + GetStoppingDistanceMargin();
-        Debug.Log($"Distance to target: {distanceToTarget}, Stopping distance: {stoppingDistance} (with margin)");
         if (distanceToTarget <= stoppingDistance)
         {
             return (0f, 1f);
@@ -426,8 +431,14 @@ public class Train : MonoBehaviour
                 throttle = 0f;
                 brake = 1f;
                 autoDrive = false;
+                OnArrive();
             }
         }
+    }
+
+    public virtual void OnArrive()
+    {
+        
     }
 
     public float GetStoppingDistanceMargin()
