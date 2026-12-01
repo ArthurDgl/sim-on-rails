@@ -19,6 +19,10 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float pickRadiusPixels = 25f;   // click this close to a point to select it
     [SerializeField] private Color selectedColor = Color.red;
     [SerializeField] private float selectedScale = 1.5f;
+    [SerializeField] private Color junctionColor = Color.cyan;   // points that are part of a switch
+    [SerializeField] private float junctionScale = 1.25f;
+    [SerializeField] private Color branchColor = new Color(1f, 0.55f, 0f);   // alternate branch end of a switch
+    [SerializeField] private float branchMarkerLift = 1f;   // the branch marker floats above the switch so both can be clicked
     [SerializeField] private bool selectNewPointAfterLink = true;   // lets you keep extending a chain by clicking
 
     [Header("Dragging")]
@@ -30,8 +34,9 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float lineWidth = 0.3f;
     [SerializeField] private Color lineColor = Color.yellow;
 
-    public List<TerrainPoint> Points { get; } = new List<TerrainPoint>();   // every point, all chains
+    public List<TerrainPoint> Points { get; } = new List<TerrainPoint>();      // every point, all chains
     public List<PointChain> Chains { get; } = new List<PointChain>();
+    public List<PointJunction> Junctions { get; } = new List<PointJunction>();
     public TerrainPoint Selected { get; private set; }
 
     private TerrainPoint dragged;
@@ -73,10 +78,22 @@ public class PointPlacer : MonoBehaviour
             TerrainPoint picked = PickPoint(screenPos);
             if (picked != null)
             {
-                Select(picked);
-                dragged = picked;
-                pressScreenPos = screenPos;
-                dragMoved = false;
+                // Two points of the same junction sit at the same spot: clicking one then the other is not a link
+                bool sameJunction = Selected != null && Selected.junction != null && picked.junction == Selected.junction;
+                bool linkClick = Selected != null && picked != Selected && !sameJunction;
+
+                if (linkClick && TryLinkPoints(Selected, picked))
+                {
+                    dragged = null;
+                    Select(null);
+                }
+                else
+                {
+                    Select(picked);
+                    dragged = picked;
+                    pressScreenPos = screenPos;
+                    dragMoved = false;
+                }
             }
             else
             {
@@ -113,6 +130,13 @@ public class PointPlacer : MonoBehaviour
     {
         if (cam == null) { Debug.LogError("PointPlacer: no camera"); return; }
         if (pointPrefab == null) { Debug.LogError("PointPlacer: no point prefab"); return; }
+
+        // Extending past a junction point would move the spline end away from its Switch
+        if (Selected != null && Selected.junction != null)
+        {
+            Debug.LogWarning("PointPlacer: the selected point is part of a junction. Extend a spline from another point instead.");
+            return;
+        }
 
         Ray ray = cam.ScreenPointToRay(screenPos);
 
@@ -197,6 +221,15 @@ public class PointPlacer : MonoBehaviour
         return lr;
     }
 
+    /// <summary>Gives a hidden point (the twin of a switch) a visible marker.</summary>
+    private void EnsureMarker(TerrainPoint p)
+    {
+        if (p.marker != null || pointPrefab == null) return;
+
+        p.marker = Instantiate(pointPrefab, p.position, Quaternion.identity, transform);
+        Reindex(p.chain);
+    }
+
     // ---------- Selection ----------
 
     /// <summary>Returns the point closest to the cursor (in screen pixels), or null if none is close enough.</summary>
@@ -204,55 +237,310 @@ public class PointPlacer : MonoBehaviour
     {
         if (cam == null) return null;
 
-        TerrainPoint best = null;
-        float bestDist = pickRadiusPixels;
+        // Every point under the cursor, with its distance in pixels
+        var hits = new List<(TerrainPoint point, float dist)>();
 
         foreach (TerrainPoint p in Points)
         {
-            if (p.marker == null) continue;
+            if (p.marker == null) continue;   // hidden twin
 
             Vector3 sp = cam.WorldToScreenPoint(p.marker.transform.position);
             if (sp.z < 0f) continue; // behind the camera
 
             float d = Vector2.Distance(screenPos, new Vector2(sp.x, sp.y));
-            if (d < bestDist)
-            {
-                bestDist = d;
-                best = p;
-            }
+            if (d <= pickRadiusPixels) hits.Add((p, d));
         }
-        return best;
+
+        if (hits.Count == 0) return null;
+
+        float nearest = hits.Min(h => h.dist);
+
+        // Points at the same spot form a stack: switch first, then main, then branch
+        List<TerrainPoint> stack = hits
+            .Where(h => h.dist <= nearest + 0.5f)
+            .Select(h => h.point)
+            .OrderBy(StackPriority)
+            .ToList();
+
+        // Clicking again on a stack selects the next point in it
+        int current = stack.IndexOf(Selected);
+        return current >= 0 ? stack[(current + 1) % stack.Count] : stack[0];
+    }
+
+    private static int StackPriority(TerrainPoint p)
+    {
+        if (p.junction == null || p.junction.source == p) return 0;   // the switch comes first
+        return p.junction.main == p ? 1 : 2;
     }
 
     public void Select(TerrainPoint point)
     {
         if (Selected == point) return;
 
-        ApplyVisual(Selected, false);
+        TerrainPoint old = Selected;
         Selected = point;
+        ApplyVisual(old, false);
         ApplyVisual(Selected, true);
+
+        if (point != null && point.junction != null)
+            Debug.Log($"PointPlacer: selected the {RoleOf(point)} of a junction.");
+    }
+
+    private static string RoleOf(TerrainPoint p)
+    {
+        PointJunction j = p.junction;
+        if (j.source == p) return "switch";
+        if (j.main == p) return "main spline";
+        return "alternate branch";
     }
 
     private void ApplyVisual(TerrainPoint p, bool selected)
     {
         if (p == null || p.marker == null) return;
 
-        p.marker.transform.localScale = pointPrefab.transform.localScale * (selected ? selectedScale : 1f);
+
+        bool isJunction = p.junction != null;
+        bool isBranch = isJunction && p.junction.branch == p;
+        float scale = selected ? selectedScale : (isJunction ? junctionScale : 1f);
+        p.marker.transform.localScale = pointPrefab.transform.localScale * scale;
 
         Renderer r = p.marker.GetComponentInChildren<Renderer>();
         if (r == null) return;
 
-        if (selected)
+        if (selected || isJunction)
         {
+            Color c = selected ? selectedColor : (isBranch ? branchColor : junctionColor);
             r.GetPropertyBlock(propertyBlock);
-            propertyBlock.SetColor(BaseColorId, selectedColor);
-            propertyBlock.SetColor(ColorId, selectedColor);
+            propertyBlock.SetColor(BaseColorId, c);
+            propertyBlock.SetColor(ColorId, c);
             r.SetPropertyBlock(propertyBlock);
         }
         else
         {
             r.SetPropertyBlock(null); // back to the prefab's own material
         }
+    }
+
+    // ---------- Linking two existing points ----------
+
+    /// <summary>
+    /// Links a (the point that was selected first) and b (the point just clicked).
+    /// Returns false, after logging why, when the link is not possible.
+    /// </summary>
+    private bool TryLinkPoints(TerrainPoint a, TerrainPoint b)
+    {
+        if (splineManager == null)
+        {
+            Debug.LogError("PointPlacer: no SplineManager assigned.");
+            return false;
+        }
+
+        if (a.junction != null || b.junction != null)
+        {
+            Debug.LogWarning("PointPlacer: one of these points is already part of a junction.");
+            return false;
+        }
+
+        PointChain ca = a.chain;
+        PointChain cb = b.chain;
+        bool aHasSpline = ca.points.Count >= 2;
+        bool bHasSpline = cb.points.Count >= 2;
+
+        // Neither point has a spline: create one between them
+        if (!aHasSpline && !bHasSpline)
+        {
+            cb.points.Clear();
+            RemoveEmptyChain(cb);
+
+            b.chain = ca;
+            ca.points.Add(b);
+
+            Reindex(ca);
+            RefreshChain(ca);
+            return true;
+        }
+
+        // Only one point has a spline: add the other point to it
+        if (aHasSpline != bHasSpline)
+        {
+            TerrainPoint anchor = aHasSpline ? a : b;
+            TerrainPoint lone = aHasSpline ? b : a;
+
+            PointChain target = anchor.chain;
+            PointChain from = lone.chain;
+
+            int i = target.points.IndexOf(anchor);
+            int insertAt = (i == 0 && target.points.Count > 1) ? 0 : i + 1;
+
+            from.points.Clear();
+            RemoveEmptyChain(from);
+
+            lone.chain = target;
+            target.points.Insert(insertAt, lone);
+
+            Reindex(target);
+            RefreshChain(target);
+            return true;
+        }
+
+        // Both points have a spline
+        return TryJoinSplines(a, b);
+    }
+
+    private bool TryJoinSplines(TerrainPoint a, TerrainPoint b)
+    {
+        bool aEnd = TryGetEnd(a, out _);
+        bool bEnd = TryGetEnd(b, out _);
+
+        // Both are the start or end of their spline: merge into one clean spline (no Switch needed)
+        if (aEnd && bEnd)
+            return a.chain == b.chain ? CloseLoop(a, b) : MergeChains(a, b);
+
+        // At least one point is in the middle of its spline: that point becomes the Switch.
+        // B (the clicked point) is the switch when it is in the middle, otherwise A is.
+        TerrainPoint host = !bEnd ? b : a;
+        TerrainPoint branch = !bEnd ? a : b;
+
+        if (!TryGetEnd(branch, out _))
+        {
+            Debug.LogWarning("PointPlacer: when one point is in the middle of its spline, the other one must be the first or last point of its spline.");
+            return false;
+        }
+
+        if (host.chain == branch.chain)
+        {
+            Debug.LogWarning("PointPlacer: cannot branch a spline onto itself.");
+            return false;
+        }
+
+        return CreateSwitch(host, branch);
+    }
+
+    /// <summary>Joins two splines end to end into one spline. The two points stay distinct points.</summary>
+    private bool MergeChains(TerrainPoint a, TerrainPoint b)
+    {
+        PointChain ca = a.chain;
+        PointChain cb = b.chain;
+
+        // Orient both chains so that a is the last point of ca and b the first point of cb
+        if (ca.points[0] == a) ca.points.Reverse();
+        if (cb.points[cb.points.Count - 1] == b) cb.points.Reverse();
+
+        foreach (TerrainPoint p in cb.points) p.chain = ca;
+        ca.points.AddRange(cb.points);
+        cb.points.Clear();
+        RemoveEmptyChain(cb);
+
+        Reindex(ca);
+        RebuildAllSplines();   // cb's spline is gone: indices shift
+
+        Debug.Log($"PointPlacer: merged into one spline of {ca.points.Count} points.");
+        return true;
+    }
+
+    /// <summary>The two ends of one spline are joined: b is snapped onto a and a Switch closes the loop.</summary>
+    private bool CloseLoop(TerrainPoint a, TerrainPoint b)
+    {
+        if (a.chain.points.Count < 3)
+        {
+            Debug.LogWarning("PointPlacer: a spline needs at least 3 points to be closed into a loop.");
+            return false;
+        }
+
+        SetPointPosition(b, a.position);
+
+        PointJunction j = new PointJunction { source = a, main = b };
+        AddJunction(j);
+        RebuildAllSplines();
+        FinishJunction(j);
+        return true;
+    }
+
+    /// <summary>
+    /// host is in the middle of its spline and becomes the Switch: its spline is cut in two at host,
+    /// the second half is the default (main) destination and branch's spline is the alternate one.
+    /// </summary>
+    private bool CreateSwitch(TerrainPoint host, TerrainPoint branch)
+    {
+        PointChain main = host.chain;
+        int k = main.points.IndexOf(host);
+
+        // Second half of the main spline, starting with a hidden twin of host at the same position
+        PointChain second = CreateChain();
+        TerrainPoint twin = new TerrainPoint(0, host.position, null) { chain = second };
+
+        List<TerrainPoint> tail = main.points.GetRange(k + 1, main.points.Count - (k + 1));
+        main.points.RemoveRange(k + 1, tail.Count);
+
+        second.points.Add(twin);
+        second.points.AddRange(tail);
+        foreach (TerrainPoint p in tail) p.chain = second;
+        Points.Add(twin);
+
+        Reindex(main);
+        Reindex(second);
+
+        // The branch end is snapped onto the switch
+        SetPointPosition(branch, host.position);
+
+        PointJunction j = new PointJunction { source = host, main = twin, branch = branch };
+        AddJunction(j);
+        RebuildAllSplines();
+        FinishJunction(j);
+        return true;
+    }
+
+    private void AddJunction(PointJunction j)
+    {
+        foreach (TerrainPoint m in j.Members())
+        {
+            m.junction = j;
+            if (m.marker != null) m.marker.transform.position = MarkerPosition(m);   // lifts the branch marker
+        }
+        Junctions.Add(j);
+    }
+
+    /// <summary>Dissolves a junction. Hidden points get a marker, so every point stays editable.</summary>
+    private void DissolveJunction(PointJunction j)
+    {
+        Junctions.Remove(j);
+
+        foreach (TerrainPoint m in j.Members())
+        {
+            m.junction = null;
+            EnsureMarker(m);
+            if (m.marker != null) m.marker.transform.position = MarkerPosition(m);   // back to the real position
+            ApplyVisual(m, m == Selected);
+        }
+    }
+
+    private void FinishJunction(PointJunction j)
+    {
+        if (j.source.junction != j) return;   // it was dissolved during the rebuild
+
+        foreach (TerrainPoint m in j.Members())
+            ApplyVisual(m, m == Selected);
+
+        // Ask SplineManager what a train leaving the source spline can reach
+        TryGetEnd(j.source, out bool sourceIsStart);
+        int sourceSpline = j.source.chain.splineIndex;
+        List<PathPosition> next = splineManager.GetNeighbors(new PathPosition(sourceSpline, !sourceIsStart));
+        string destinations = string.Join(", ", next.Select(n =>
+            $"spline {n.splineIndex} (entered at its {(n.isGoingForward ? "start" : "end")})"));
+
+        Debug.Log($"PointPlacer: switch on spline {sourceSpline}, reachable from it: {destinations}");
+    }
+
+    /// <summary>True when the point is the first or last point of a spline (isStart tells which one).</summary>
+    private static bool TryGetEnd(TerrainPoint p, out bool isStart)
+    {
+        isStart = false;
+        List<TerrainPoint> pts = p.chain.points;
+        if (pts.Count < 2) return false;
+
+        if (pts[0] == p) { isStart = true; return true; }
+        if (pts[pts.Count - 1] == p) { isStart = false; return true; }
+        return false;
     }
 
     // ---------- Edit ----------
@@ -267,6 +555,8 @@ public class PointPlacer : MonoBehaviour
         Select(null);
 
         PointChain chain = p.chain;
+        bool wasJunction = p.junction != null;
+        if (wasJunction) DissolveJunction(p.junction);
 
         if (p.marker != null) Destroy(p.marker);
         chain.points.Remove(p);
@@ -274,13 +564,15 @@ public class PointPlacer : MonoBehaviour
 
         if (chain.points.Count == 0)
         {
-            RemoveChain(chain);
+            RemoveEmptyChain(chain);
+            return;
         }
-        else
-        {
-            Reindex(chain);
-            RefreshChain(chain);
-        }
+
+        Reindex(chain);
+
+        // A Switch cannot be removed from SplineManager, so a deleted junction point forces a full rebuild
+        if (wasJunction) RebuildAllSplines();
+        else RefreshChain(chain);
     }
 
     private void DragPoint(TerrainPoint p, Vector2 screenPos)
@@ -293,10 +585,30 @@ public class PointPlacer : MonoBehaviour
 
         Vector3 pos = hit.point + hit.normal * heightOffset;
 
-        p.position = pos;                       // data used by the spline
-        p.marker.transform.position = pos;      // visual
+        SetPointPosition(p, pos);
 
-        RefreshChain(p.chain);                  // live update of this chain's spline
+        // The points of a junction are at the same spot: they move together
+        PointJunction j = p.junction;
+        if (j != null)
+            foreach (TerrainPoint m in j.Members())
+                SetPointPosition(m, pos);
+
+        RefreshChain(p.chain);
+        if (j != null)
+            foreach (TerrainPoint m in j.Members())
+                if (m.chain != p.chain) RefreshChain(m.chain);
+    }
+
+    private Vector3 MarkerPosition(TerrainPoint p)
+    {
+        bool isBranch = p.junction != null && p.junction.branch == p;
+        return isBranch ? p.position + Vector3.up * branchMarkerLift : p.position;
+    }
+
+    private void SetPointPosition(TerrainPoint p, Vector3 pos)
+    {
+        p.position = pos;                                                          // data used by the spline
+        if (p.marker != null) p.marker.transform.position = MarkerPosition(p);    // visual
     }
 
     /// <summary>Keeps index values contiguous (0..n-1) inside a chain and in sync with its order.</summary>
@@ -312,7 +624,7 @@ public class PointPlacer : MonoBehaviour
 
     // ---------- Splines ----------
 
-    /// <summary>Creates, updates or removes the spline of a chain, and redraws its line.</summary>
+    /// <summary>Creates or updates the spline of a chain, and redraws its line.</summary>
     private void RefreshChain(PointChain chain)
     {
         if (splineManager == null)
@@ -324,12 +636,12 @@ public class PointPlacer : MonoBehaviour
         // A spline needs at least 2 points
         if (chain.points.Count < 2)
         {
-            RemoveChainSpline(chain);
-            if (chain.line != null) chain.line.positionCount = 0;
+            if (chain.splineIndex >= 0) RebuildAllSplines();   // its spline has to disappear
+            else if (chain.line != null) chain.line.positionCount = 0;
             return;
         }
 
-        Vector3[] positions = chain.points.Select(p => p.position).ToArray();
+        Vector3[] positions = PositionsOf(chain);
 
         if (chain.splineIndex < 0)
         {
@@ -338,43 +650,117 @@ public class PointPlacer : MonoBehaviour
         else
         {
             // Spline is a struct, but its points list is a reference: editing it updates the real spline.
-            // This keeps the spline index (and any switch attached to it) unchanged.
+            // This keeps the spline index and its Switches unchanged.
             List<Vector3> splinePoints = splineManager.GetSpline(chain.splineIndex).points;
             splinePoints.Clear();
             splinePoints.AddRange(positions);
         }
 
-        if (chain.line != null)
+        RedrawChainAndNeighbors(chain);
+    }
+
+    private static Vector3[] PositionsOf(PointChain chain)
+    {
+        return chain.points.Select(p => p.position).ToArray();
+    }
+
+    private void RedrawLine(PointChain chain)
+    {
+        if (chain.line == null) return;
+
+        if (splineManager == null || chain.splineIndex < 0 || chain.points.Count < 2)
         {
-            int count = (chain.points.Count - 1) * samplesPerSegment + 1;
-            Vector3[] samples = splineManager.SamplePoints(chain.splineIndex, count);
-            chain.line.positionCount = samples.Length;
-            chain.line.SetPositions(samples);
+            chain.line.positionCount = 0;
+            return;
+        }
+
+        int count = (chain.points.Count - 1) * samplesPerSegment + 1;
+        Vector3[] samples = splineManager.SamplePoints(chain.splineIndex, count);
+        chain.line.positionCount = samples.Length;
+        chain.line.SetPositions(samples);
+    }
+
+    /// <summary>A spline joined through a Switch uses its neighbor's tangent, so the neighbors' lines change too.</summary>
+    private void RedrawChainAndNeighbors(PointChain chain)
+    {
+        RedrawLine(chain);
+
+        foreach (PointJunction j in Junctions)
+        {
+            bool touches = false;
+            foreach (TerrainPoint m in j.Members())
+                if (m.chain == chain) { touches = true; break; }
+
+            if (!touches) continue;
+
+            foreach (TerrainPoint m in j.Members())
+                RedrawLine(m.chain);
         }
     }
 
-    /// <summary>Removes a chain's spline from the SplineManager and fixes the indices of the other chains.</summary>
-    private void RemoveChainSpline(PointChain chain)
+    private bool IsJunctionValid(PointJunction j)
     {
-        if (chain.splineIndex < 0 || splineManager == null) return;
+        if (j.source == null || j.main == null) return false;
 
-        int removed = chain.splineIndex;
-        splineManager.RemoveSpline(removed);
-        chain.splineIndex = -1;
+        foreach (TerrainPoint m in j.Members())
+            if (!TryGetEnd(m, out _) || m.chain.splineIndex < 0)
+                return false;
 
-        // RemoveSpline shifts every later spline down by one
-        foreach (PointChain other in Chains)
-            if (other.splineIndex > removed) other.splineIndex--;
+        return true;
     }
 
-    private void RemoveChain(PointChain chain)
+    private void ConnectJunction(PointJunction j)
     {
-        RemoveChainSpline(chain);
+        TryGetEnd(j.source, out bool sourceIsStart);
+        TryGetEnd(j.main, out bool mainIsStart);
+
+        int branchSpline = -1;
+        bool branchIsStart = false;
+        if (j.branch != null)
+        {
+            TryGetEnd(j.branch, out branchIsStart);
+            branchSpline = j.branch.chain.splineIndex;
+        }
+
+        // source = the switch, main = default destination, branch = alternate destination
+        splineManager.ConnectSplines(
+            j.source.chain.splineIndex, sourceIsStart,
+            j.main.chain.splineIndex, mainIsStart,
+            branchSpline, branchIsStart);
+    }
+
+    /// <summary>
+    /// SplineManager can neither remove a Switch nor remove a spline without shifting the indices stored in
+    /// the Switches. So whenever the structure changes, every spline and every junction is created again.
+    /// </summary>
+    private void RebuildAllSplines()
+    {
+        if (splineManager == null) return;
+
+        splineManager.ClearSplines();
+
+        foreach (PointChain chain in Chains)
+            chain.splineIndex = chain.points.Count >= 2 ? splineManager.FromPoints(PositionsOf(chain)) : -1;
+
+        // Dissolve junctions that are no longer valid (point deleted, no longer an end point, spline gone)
+        for (int i = Junctions.Count - 1; i >= 0; i--)
+            if (!IsJunctionValid(Junctions[i]))
+                DissolveJunction(Junctions[i]);
+
+        foreach (PointJunction j in Junctions)
+            ConnectJunction(j);
+
+        foreach (PointChain chain in Chains)
+            RedrawLine(chain);
+    }
+
+    private void RemoveEmptyChain(PointChain chain)
+    {
         if (chain.line != null) Destroy(chain.line.gameObject);
         Chains.Remove(chain);
     }
 
-    /// <summary>Deletes every point and every spline created by this placer (other splines are left alone).</summary>
+    /// <summary>Deletes every point, chain, junction and spline.</summary>
     public void ClearAll()
     {
         Select(null);
@@ -384,12 +770,12 @@ public class PointPlacer : MonoBehaviour
             if (p.marker != null) Destroy(p.marker);
 
         foreach (PointChain chain in Chains)
-        {
-            RemoveChainSpline(chain);
             if (chain.line != null) Destroy(chain.line.gameObject);
-        }
 
         Points.Clear();
         Chains.Clear();
+        Junctions.Clear();
+
+        if (splineManager != null) splineManager.ClearSplines();
     }
 }
