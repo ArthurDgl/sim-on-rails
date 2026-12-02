@@ -30,6 +30,11 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float lineWidth = 0.3f;
     [SerializeField] private Color lineColor = Color.yellow;
 
+    [Header("Terrain")]
+    [SerializeField] private TerrainSplineFlattener terrainFlattener;
+    [SerializeField] private bool sculptTerrain = true;
+    [SerializeField] private bool sculptWhileDragging = false;
+
     public List<TerrainPoint> Points { get; } = new List<TerrainPoint>();   // every point, all chains
     public List<PointChain> Chains { get; } = new List<PointChain>();
     public TerrainPoint Selected { get; private set; }
@@ -48,6 +53,19 @@ public class PointPlacer : MonoBehaviour
     private void Awake()
     {
         if (cam == null) cam = Camera.main;
+    }
+
+    private void Start()
+    {
+        if (sculptTerrain && terrainFlattener == null)
+        {
+            terrainFlattener = FindFirstObjectByType<TerrainSplineFlattener>();
+            if (terrainFlattener == null && Terrain.activeTerrain != null)
+            {
+                terrainFlattener = Terrain.activeTerrain.gameObject.AddComponent<TerrainSplineFlattener>();
+                terrainFlattener.heightOffset = heightOffset;
+            }
+        }
     }
 
     private void Update()
@@ -94,7 +112,11 @@ public class PointPlacer : MonoBehaviour
         }
 
         if (mouse.leftButton.wasReleasedThisFrame)
+        {
+            if (dragged != null && dragMoved && !sculptWhileDragging) SculptTerrain(dragged.chain);
             dragged = null;
+        }
+           
     }
 
     private void LateUpdate()
@@ -296,8 +318,8 @@ public class PointPlacer : MonoBehaviour
         p.position = pos;                       // data used by the spline
         p.marker.transform.position = pos;      // visual
 
-        RefreshChain(p.chain);                  // live update of this chain's spline
-    }
+        RefreshChain(p.chain, sculptWhileDragging);
+}
 
     /// <summary>Keeps index values contiguous (0..n-1) inside a chain and in sync with its order.</summary>
     private void Reindex(PointChain chain)
@@ -313,7 +335,7 @@ public class PointPlacer : MonoBehaviour
     // ---------- Splines ----------
 
     /// <summary>Creates, updates or removes the spline of a chain, and redraws its line.</summary>
-    private void RefreshChain(PointChain chain)
+    private void RefreshChain(PointChain chain, bool sculpt = true)
     {
         if (splineManager == null)
         {
@@ -326,6 +348,7 @@ public class PointPlacer : MonoBehaviour
         {
             RemoveChainSpline(chain);
             if (chain.line != null) chain.line.positionCount = 0;
+            if (terrainFlattener != null) terrainFlattener.RemovePath(chain.id);
             return;
         }
 
@@ -351,6 +374,16 @@ public class PointPlacer : MonoBehaviour
             chain.line.positionCount = samples.Length;
             chain.line.SetPositions(samples);
         }
+        
+        if (sculpt) SculptTerrain(chain);
+    }
+
+    private void SculptTerrain(PointChain chain)
+    {
+        if (!sculptTerrain || terrainFlattener == null || chain == null) return;
+
+        if (chain.splineIndex < 0) terrainFlattener.RemovePath(chain.id);
+        else terrainFlattener.SetPath(chain.id, splineManager, chain.splineIndex);
     }
 
     /// <summary>Removes a chain's spline from the SplineManager and fixes the indices of the other chains.</summary>
@@ -371,6 +404,7 @@ public class PointPlacer : MonoBehaviour
     {
         RemoveChainSpline(chain);
         if (chain.line != null) Destroy(chain.line.gameObject);
+        if (terrainFlattener != null) terrainFlattener.RemovePath(chain.id);
         Chains.Remove(chain);
     }
 
@@ -391,5 +425,6 @@ public class PointPlacer : MonoBehaviour
 
         Points.Clear();
         Chains.Clear();
+        if (terrainFlattener != null) terrainFlattener.ClearPaths();
     }
 }

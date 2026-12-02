@@ -156,12 +156,9 @@ public class ProceduralTerrainGenerator : MonoBehaviour
 
                     Biome biome = biomes[b];
 
-                    float n = Fbm(worldX + offsetX, worldZ + offsetZ,
-                        noiseScale, octaves, biome.persistence, lacunarity);
+                    float n = Fbm(worldX + offsetX, worldZ + offsetZ, noiseScale, octaves, biome.persistence, lacunarity);
 
-                    float h = biome.baseHeight
-                              + (n - 0.5f) * 2f * biome.heightVariation
-                              + mountains * mountainStrength * 0.65f * biome.mountainInfluence;
+                    float h = biome.baseHeight + (n - 0.5f) * 2f * biome.heightVariation + mountains * mountainStrength * 0.65f * biome.mountainInfluence;
 
                     height += h * weights[b]; // blend heights across biome borders
                 }
@@ -173,6 +170,7 @@ public class ProceduralTerrainGenerator : MonoBehaviour
         data.SetHeights(0, 0, heights);
 
         PaintBiomes(data, tempOffX, tempOffZ, moistOffX, moistOffZ);
+        if (TryGetComponent(out TerrainSplineFlattener flattener)) flattener.CaptureBaseHeights();
     }
 
     // ---------- Biomes ----------
