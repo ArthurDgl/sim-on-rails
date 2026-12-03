@@ -10,7 +10,8 @@ public class RTSCameraController : MonoBehaviour
 {
     [Header("Movement (arrow keys)")]
     public float moveSpeed = 40f;
-    public float fastMoveMultiplier = 2f;
+    [Tooltip("Speed multiplier while Shift (left or right) is held.")]
+    public float sprintMultiplier = 3f;
     public float movementSmoothing = 10f;
     public bool edgeScrolling = false;
     public float edgeSize = 15f;
@@ -187,8 +188,8 @@ public class RTSCameraController : MonoBehaviour
         // Move faster when zoomed out, slower when zoomed in.
         speed *= Mathf.Lerp(0.5f, 1.5f, Mathf.InverseLerp(minZoom, maxZoom, targetZoom));
 
-        if (keyboard != null && keyboard.leftShiftKey.isPressed)
-            speed *= fastMoveMultiplier;
+        if (keyboard != null && keyboard.shiftKey.isPressed)
+            speed *= sprintMultiplier;
 
         focusTarget += direction * speed * Time.deltaTime;
 
