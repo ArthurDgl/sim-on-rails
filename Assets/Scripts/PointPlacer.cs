@@ -16,7 +16,7 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float maxRayDistance = 2000f;
 
     [Header("Selection")]
-    [SerializeField] private float pickRadiusPixels = 25f;   // click this close to a point to select it
+    [SerializeField] private float pickRadiusPixels = 40f;   // click this close to a point to select it
     [SerializeField] private Color selectedColor = Color.red;
     [SerializeField] private float selectedScale = 1.5f;
     [SerializeField] private Color junctionColor = Color.cyan;   // points that are part of a switch
@@ -238,6 +238,9 @@ public class PointPlacer : MonoBehaviour
     {
         if (cam == null) return null;
 
+        // Minimum radius: defined for 1080p, grows on bigger screens but never shrinks on small windows
+        float minRadius = pickRadiusPixels * Mathf.Max(1f, Screen.height / 1080f);
+
         // Every point under the cursor, with its distance in pixels
         var hits = new List<(TerrainPoint point, float dist)>();
 
@@ -248,8 +251,11 @@ public class PointPlacer : MonoBehaviour
             Vector3 sp = cam.WorldToScreenPoint(p.marker.transform.position);
             if (sp.z < 0f) continue; // behind the camera
 
+            // Never smaller than the marker itself as it appears on screen
+            float radius = Mathf.Max(minRadius, ScreenRadiusOf(p.marker));
+
             float d = Vector2.Distance(screenPos, new Vector2(sp.x, sp.y));
-            if (d <= pickRadiusPixels) hits.Add((p, d));
+            if (d <= radius) hits.Add((p, d));
         }
 
         if (hits.Count == 0) return null;
@@ -266,6 +272,21 @@ public class PointPlacer : MonoBehaviour
         // Clicking again on a stack selects the next point in it
         int current = stack.IndexOf(Selected);
         return current >= 0 ? stack[(current + 1) % stack.Count] : stack[0];
+    }
+
+    /// <summary>Radius in pixels of a marker as it currently appears on screen.</summary>
+    private float ScreenRadiusOf(GameObject marker)
+    {
+        Renderer r = marker.GetComponentInChildren<Renderer>();
+        if (r == null) return 0f;
+
+        Bounds b = r.bounds;
+        float worldRadius = Mathf.Max(b.extents.x, b.extents.y, b.extents.z);
+
+        Vector3 center = cam.WorldToScreenPoint(b.center);
+        Vector3 edge = cam.WorldToScreenPoint(b.center + cam.transform.right * worldRadius);
+
+        return Mathf.Abs(edge.x - center.x) * 1.15f;   // small margin around the visible edge
     }
 
     private static int StackPriority(TerrainPoint p)
