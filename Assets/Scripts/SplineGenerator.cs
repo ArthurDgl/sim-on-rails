@@ -13,6 +13,18 @@ public class SplineGenerator : MonoBehaviour
     void Start()
     {
         splineManager = GetComponent<SplineManager>();
+
+        CreateMultiTestTrack();
+        RailsGenerator railsGenerator = GetComponent<RailsGenerator>();
+        TiesGenerator tiesGenerator = GetComponent<TiesGenerator>();
+        if (railsGenerator != null)
+        {
+            railsGenerator.GenerateAllRails();
+        }
+        if (tiesGenerator != null)
+        {
+            tiesGenerator.GenerateAllTies();
+        }
     }
 
     public void RandomSpline()
