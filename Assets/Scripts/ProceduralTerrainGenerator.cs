@@ -131,7 +131,7 @@ public class ProceduralTerrainGenerator : MonoBehaviour
                 transform.position.x + mapWidth * 0.5f,
                 transform.position.y + borderHeight * maxHeight + waterOffset,
                 transform.position.z + mapLength * 0.5f);
-            // Unity's default Plane is 10x10 units. 3x the map hides the terrain edge.
+
             waterPlane.localScale = new Vector3(mapWidth * 3f / 10f, 1f, mapLength * 3f / 10f);
         }
     }
@@ -212,7 +212,6 @@ public class ProceduralTerrainGenerator : MonoBehaviour
         return heights;
     }
 
-    // 1 inside the playable area, 0 at the very edge of the map.
     private float BorderMask(float worldX, float worldZ, NoiseOffsets offsets)
     {
         if (borderStyle == BorderStyle.None) return 1f;

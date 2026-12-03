@@ -1,11 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-// Put this script directly on the Camera. No pivot or rig needed.
-// The camera orbits around a "focus" point on the ground:
-//  - arrow keys move the focus point
-//  - mouse wheel / trackpad scroll changes the distance to the focus point
-//  - holding the right mouse button and dragging changes yaw and pitch
 public class RTSCameraController : MonoBehaviour
 {
     [Header("Movement (arrow keys)")]
@@ -52,7 +47,6 @@ public class RTSCameraController : MonoBehaviour
         if (autoMaxZoom && terrain != null && terrain.terrainData != null && cam != null)
             maxZoom = Mathf.Max(minZoom * 2f, ComputeOverviewZoom(cam));
 
-        // Make sure the far plane does not cut the terrain when zoomed out.
         if (cam != null)
             cam.farClipPlane = Mathf.Max(cam.farClipPlane, maxZoom * 3f);
 
@@ -60,7 +54,6 @@ public class RTSCameraController : MonoBehaviour
         yaw = euler.y;
         pitch = Mathf.Clamp(NormalizeAngle(euler.x), minPitch, maxPitch);
 
-        // Find the ground point the camera is currently looking at.
         float planeY = terrain != null ? terrain.transform.position.y : 0f;
         Plane ground = new Plane(Vector3.up, new Vector3(0f, planeY, 0f));
         Ray ray = new Ray(transform.position, transform.forward);
@@ -118,7 +111,6 @@ public class RTSCameraController : MonoBehaviour
         ClampFocus();
     }
 
-    // Distance at which the whole terrain fits in the view (with a margin for the tilt).
     float ComputeOverviewZoom(Camera cam)
     {
         Vector3 size = terrain.terrainData.size;
@@ -185,7 +177,6 @@ public class RTSCameraController : MonoBehaviour
 
         float speed = moveSpeed;
 
-        // Move faster when zoomed out, slower when zoomed in.
         speed *= Mathf.Lerp(0.5f, 1.5f, Mathf.InverseLerp(minZoom, maxZoom, targetZoom));
 
         if (keyboard != null && keyboard.shiftKey.isPressed)
@@ -203,12 +194,9 @@ public class RTSCameraController : MonoBehaviour
         float scroll = Mouse.current.scroll.ReadValue().y;
         if (Mathf.Approximately(scroll, 0f)) return;
 
-        // A mouse wheel notch reports about 120 (Windows) or 1 (other platforms);
-        // laptop trackpads report small continuous values. Normalize to "notches".
         if (Mathf.Abs(scroll) >= 100f)
             scroll /= 120f;
 
-        // Proportional zoom: fine control up close, fast when far away.
         targetZoom = Mathf.Clamp(targetZoom * (1f - scroll * zoomPercent), minZoom, maxZoom);
     }
 
@@ -234,8 +222,6 @@ public class RTSCameraController : MonoBehaviour
         Vector3 origin = terrain.transform.position;
         Vector3 size = terrain.terrainData.size;
 
-        // The further out we are, the less the focus may leave the center,
-        // so the global view is centered on the map instead of off to a side.
         float farT = Mathf.InverseLerp(maxZoom * 0.4f, maxZoom, targetZoom);
         float marginX = Mathf.Lerp(boundsMargin, size.x * 0.5f, farT);
         float marginZ = Mathf.Lerp(boundsMargin, size.z * 0.5f, farT);
