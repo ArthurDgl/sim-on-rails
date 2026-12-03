@@ -20,6 +20,11 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float heightOffset = 0.3f;
     [SerializeField] private float maxRayDistance = 2000f;
 
+    [Header("Bounds")]
+    [SerializeField] private Terrain terrain;
+    [Tooltip("Points cannot be placed or dragged closer than this to the terrain edge.")]
+    [SerializeField] private float edgeMargin = 20f;
+
     [Header("Selection")]
     [SerializeField] private float pickRadiusPixels = 40f;
     [SerializeField] private Color selectedColor = Color.red;
@@ -46,6 +51,7 @@ public class PointPlacer : MonoBehaviour
 
     private TerrainPoint dragged;
     private Vector2 pressScreenPos;
+    private Vector2 rightPressScreenPos;
     private bool dragMoved;
 
     private int nextChainId;
@@ -65,7 +71,11 @@ public class PointPlacer : MonoBehaviour
 
         Vector2 screenPos = mouse.position.ReadValue();
 
+        // Right button is also used to rotate the camera: only deselect on a click, not a drag.
         if (mouse.rightButton.wasPressedThisFrame)
+            rightPressScreenPos = screenPos;
+        if (mouse.rightButton.wasReleasedThisFrame &&
+            Vector2.Distance(screenPos, rightPressScreenPos) < dragThresholdPixels)
             Select(null);
 
         if (mouse.leftButton.wasPressedThisFrame)
@@ -128,6 +138,21 @@ public class PointPlacer : MonoBehaviour
         DragPoint(dragged, screenPos);
     }
 
+    #region Bounds
+
+    private bool IsInsidePlayableArea(Vector3 position)
+    {
+        if (terrain == null || terrain.terrainData == null) return true;
+
+        Vector3 origin = terrain.transform.position;
+        Vector3 size = terrain.terrainData.size;
+
+        return position.x >= origin.x + edgeMargin && position.x <= origin.x + size.x - edgeMargin
+            && position.z >= origin.z + edgeMargin && position.z <= origin.z + size.z - edgeMargin;
+    }
+
+    #endregion
+
     #region Placement
 
     private void TryPlacePoint(Vector2 screenPos)
@@ -152,6 +177,13 @@ public class PointPlacer : MonoBehaviour
         }
 
         Vector3 position = hit.point + hit.normal * heightOffset;
+
+        if (!IsInsidePlayableArea(position))
+        {
+            Debug.LogWarning("PointPlacer: point is outside the playable area.");
+            return;
+        }
+
         bool extendsSelected = Selected != null;
 
         PointChain chain;
@@ -564,6 +596,9 @@ public class PointPlacer : MonoBehaviour
             return;
 
         Vector3 position = hit.point + hit.normal * heightOffset;
+        if (!IsInsidePlayableArea(position))
+            return;
+
         PointJunction junction = point.junction;
 
         SetPointPosition(point, position);

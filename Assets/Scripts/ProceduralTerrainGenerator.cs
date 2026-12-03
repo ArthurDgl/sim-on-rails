@@ -6,6 +6,8 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+public enum BorderStyle { None, Island, MountainRing }
+
 [Serializable]
 public class Biome
 {
@@ -74,6 +76,24 @@ public class ProceduralTerrainGenerator : MonoBehaviour
         new Biome { name = "Highlands", temperature = 0.2f, moisture = 0.8f, baseHeight = 0.30f, heightVariation = 0.35f, persistence = 0.55f, mountainInfluence = 1.0f },
     };
 
+    [Header("Borders")]
+    public BorderStyle borderStyle = BorderStyle.Island;
+    [Tooltip("Width of the transition zone, as a fraction of the map size.")]
+    [Range(0.02f, 0.4f)] public float borderWidth = 0.15f;
+    [Tooltip("Island: normalized height reached at the very edge (below water level).")]
+    [Range(0f, 1f)] public float borderHeight = 0.03f;
+    [Tooltip("Mountain ring: normalized height of the wall at the edge.")]
+    [Range(0f, 1f)] public float ringHeight = 0.7f;
+    [Tooltip("Makes the shoreline / ring inner edge irregular.")]
+    [Range(0f, 0.3f)] public float borderNoise = 0.08f;
+    public float borderNoiseScale = 0.02f;
+    [Tooltip("Optional layer (sand / rock) painted in the border zone.")]
+    public TerrainLayer borderLayer;
+
+    [Header("Water (optional)")]
+    public Transform waterPlane;
+    public float waterOffset = 0.5f;
+
     private Terrain terrain;
 
     private void Awake()
@@ -104,6 +124,16 @@ public class ProceduralTerrainGenerator : MonoBehaviour
 
         data.SetHeights(0, 0, ComputeHeights(data.heightmapResolution, offsets));
         PaintBiomes(data, offsets);
+
+        if (waterPlane != null && borderStyle == BorderStyle.Island)
+        {
+            waterPlane.position = new Vector3(
+                transform.position.x + mapWidth * 0.5f,
+                transform.position.y + borderHeight * maxHeight + waterOffset,
+                transform.position.z + mapLength * 0.5f);
+            // Unity's default Plane is 10x10 units. 3x the map hides the terrain edge.
+            waterPlane.localScale = new Vector3(mapWidth * 3f / 10f, 1f, mapLength * 3f / 10f);
+        }
     }
 
     private TerrainData EnsureTerrainData()
@@ -174,11 +204,41 @@ public class ProceduralTerrainGenerator : MonoBehaviour
                     height += biomeHeight * weights[b];
                 }
 
-                heights[z, x] = Mathf.Clamp01(height);
+                float mask = BorderMask(worldX, worldZ, offsets);
+                heights[z, x] = Mathf.Clamp01(ApplyBorder(height, mask));
             }
         }
 
         return heights;
+    }
+
+    // 1 inside the playable area, 0 at the very edge of the map.
+    private float BorderMask(float worldX, float worldZ, NoiseOffsets offsets)
+    {
+        if (borderStyle == BorderStyle.None) return 1f;
+
+        float u = worldX / mapWidth;
+        float v = worldZ / mapLength;
+        float d = Mathf.Min(Mathf.Min(u, 1f - u), Mathf.Min(v, 1f - v));
+
+        float noise = Fbm(worldX + offsets.moisture.x, worldZ + offsets.moisture.y,
+            borderNoiseScale, 3, 0.5f, 2f);
+        d += (noise - 0.5f) * borderNoise;
+
+        return Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(d / borderWidth));
+    }
+
+    private float ApplyBorder(float height, float mask)
+    {
+        switch (borderStyle)
+        {
+            case BorderStyle.Island:
+                return Mathf.Lerp(borderHeight, height, mask);
+            case BorderStyle.MountainRing:
+                return Mathf.Lerp(Mathf.Max(height, ringHeight), height, mask);
+            default:
+                return height;
+        }
     }
 
     private void ComputeBiomeWeights(float worldX, float worldZ, NoiseOffsets offsets, float[] weights)
@@ -226,6 +286,17 @@ public class ProceduralTerrainGenerator : MonoBehaviour
             layerIndices[i] = index;
         }
 
+        int borderIndex = -1;
+        if (borderStyle != BorderStyle.None && borderLayer != null)
+        {
+            borderIndex = layers.IndexOf(borderLayer);
+            if (borderIndex < 0)
+            {
+                layers.Add(borderLayer);
+                borderIndex = layers.Count - 1;
+            }
+        }
+
         if (layers.Count == 0)
         {
             Debug.LogWarning("ProceduralTerrainGenerator: no Terrain Layer assigned to any biome, nothing was painted.");
@@ -255,8 +326,13 @@ public class ProceduralTerrainGenerator : MonoBehaviour
 
                 ComputeBiomeWeights(worldX, worldZ, offsets, weights);
 
+                float edge = borderIndex >= 0 ? 1f - BorderMask(worldX, worldZ, offsets) : 0f;
+
                 for (int b = 0; b < biomes.Count; b++)
-                    alphamaps[z, x, layerIndices[b]] += weights[b];
+                    alphamaps[z, x, layerIndices[b]] += weights[b] * (1f - edge);
+
+                if (borderIndex >= 0)
+                    alphamaps[z, x, borderIndex] += edge;
             }
         }
 
