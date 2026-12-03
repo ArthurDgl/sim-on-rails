@@ -48,11 +48,12 @@ public class PointPlacer : MonoBehaviour
 
     private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor"); // URP / HDRP
     private static readonly int ColorId = Shader.PropertyToID("_Color");         // Built-in
-    private readonly MaterialPropertyBlock propertyBlock = new MaterialPropertyBlock();
+    private MaterialPropertyBlock propertyBlock;
 
     private void Awake()
     {
         if (cam == null) cam = Camera.main;
+        propertyBlock = new MaterialPropertyBlock();
     }
 
     private void Update()
