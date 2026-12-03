@@ -21,11 +21,16 @@ public class RTSCameraController : MonoBehaviour
     public float boundsMargin = 40f;
 
     [Header("Zoom (mouse wheel / trackpad scroll)")]
-    [Tooltip("Zoom distance change per mouse wheel notch.")]
-    public float zoomStep = 6f;
+    [Tooltip("Fraction of the current distance changed per mouse wheel notch (0.12 = 12%).")]
+    [Range(0.02f, 0.4f)] public float zoomPercent = 0.12f;
     public float zoomSmoothing = 10f;
     public float minZoom = 10f;
+    [Tooltip("Ignored when 'Auto Max Zoom' is on and a Terrain is assigned.")]
     public float maxZoom = 150f;
+    [Tooltip("Max zoom is computed so the whole terrain fits on screen.")]
+    public bool autoMaxZoom = true;
+    [Tooltip("Press Home to jump to the global view with this pitch.")]
+    [Range(20f, 90f)] public float overviewPitch = 60f;
 
     [Header("Rotation (hold right mouse button and drag)")]
     public float rotationSpeed = 15f;
@@ -42,6 +47,14 @@ public class RTSCameraController : MonoBehaviour
 
     void Start()
     {
+        Camera cam = GetComponent<Camera>();
+        if (autoMaxZoom && terrain != null && terrain.terrainData != null && cam != null)
+            maxZoom = Mathf.Max(minZoom * 2f, ComputeOverviewZoom(cam));
+
+        // Make sure the far plane does not cut the terrain when zoomed out.
+        if (cam != null)
+            cam.farClipPlane = Mathf.Max(cam.farClipPlane, maxZoom * 3f);
+
         Vector3 euler = transform.eulerAngles;
         yaw = euler.y;
         pitch = Mathf.Clamp(NormalizeAngle(euler.x), minPitch, maxPitch);
@@ -84,6 +97,37 @@ public class RTSCameraController : MonoBehaviour
         HandleMovement();
         HandleZoom();
         HandleRotation();
+        HandleOverviewShortcut();
+    }
+
+    void HandleOverviewShortcut()
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard == null || !keyboard.homeKey.wasPressedThisFrame) return;
+
+        if (terrain != null && terrain.terrainData != null)
+        {
+            Vector3 origin = terrain.transform.position;
+            Vector3 size = terrain.terrainData.size;
+            focusTarget = new Vector3(origin.x + size.x * 0.5f, focusTarget.y, origin.z + size.z * 0.5f);
+        }
+
+        targetZoom = maxZoom;
+        pitch = Mathf.Clamp(overviewPitch, minPitch, maxPitch);
+        ClampFocus();
+    }
+
+    // Distance at which the whole terrain fits in the view (with a margin for the tilt).
+    float ComputeOverviewZoom(Camera cam)
+    {
+        Vector3 size = terrain.terrainData.size;
+        float vFov = cam.fieldOfView * Mathf.Deg2Rad;
+        float hFov = 2f * Mathf.Atan(Mathf.Tan(vFov * 0.5f) * cam.aspect);
+
+        float fitWidth = size.x * 0.5f / Mathf.Tan(hFov * 0.5f);
+        float fitLength = size.z * 0.5f / Mathf.Tan(vFov * 0.5f);
+
+        return Mathf.Max(fitWidth, fitLength) * 1.25f;
     }
 
     void LateUpdate()
@@ -163,7 +207,8 @@ public class RTSCameraController : MonoBehaviour
         if (Mathf.Abs(scroll) >= 100f)
             scroll /= 120f;
 
-        targetZoom = Mathf.Clamp(targetZoom - scroll * zoomStep, minZoom, maxZoom);
+        // Proportional zoom: fine control up close, fast when far away.
+        targetZoom = Mathf.Clamp(targetZoom * (1f - scroll * zoomPercent), minZoom, maxZoom);
     }
 
     void HandleRotation()
@@ -188,8 +233,14 @@ public class RTSCameraController : MonoBehaviour
         Vector3 origin = terrain.transform.position;
         Vector3 size = terrain.terrainData.size;
 
-        focusTarget.x = Mathf.Clamp(focusTarget.x, origin.x + boundsMargin, origin.x + size.x - boundsMargin);
-        focusTarget.z = Mathf.Clamp(focusTarget.z, origin.z + boundsMargin, origin.z + size.z - boundsMargin);
+        // The further out we are, the less the focus may leave the center,
+        // so the global view is centered on the map instead of off to a side.
+        float farT = Mathf.InverseLerp(maxZoom * 0.4f, maxZoom, targetZoom);
+        float marginX = Mathf.Lerp(boundsMargin, size.x * 0.5f, farT);
+        float marginZ = Mathf.Lerp(boundsMargin, size.z * 0.5f, farT);
+
+        focusTarget.x = Mathf.Clamp(focusTarget.x, origin.x + marginX, origin.x + size.x - marginX);
+        focusTarget.z = Mathf.Clamp(focusTarget.z, origin.z + marginZ, origin.z + size.z - marginZ);
     }
 
     float GroundHeightAt(Vector3 position)
