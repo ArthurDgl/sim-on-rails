@@ -169,6 +169,10 @@ public class SplineManager : MonoBehaviour
         {
             splines.Clear();
         }
+        if (switches != null)
+        {
+            switches.Clear();
+        }
     }
 
     public int SplineCount()
@@ -228,7 +232,7 @@ public class SplineManager : MonoBehaviour
 
         Spline spline = splines[current.splineIndex];
         int switchIndex = current.isGoingForward ? spline.endSwitchIndex : spline.startSwitchIndex;
-        if (switchIndex < 0 || switchIndex >= switches.Count)
+        if (switches == null || switchIndex < 0 || switchIndex >= switches.Count)
         {
             return neighbors;
         }
@@ -458,6 +462,11 @@ public class SplineManager : MonoBehaviour
         Spline spline = splines[splineIndex];
         bool forward = newT > 1f;
         float boundaryT = forward ? 1f : 0f;
+        int switchIndex = forward ? spline.endSwitchIndex : spline.startSwitchIndex;
+        if (switches == null || switchIndex < 0 || switchIndex >= switches.Count)
+        {
+            return new StepResult { position = ComputePoint(splineIndex, boundaryT), newT = boundaryT, reachedEnd = true, newSplineIndex = -1, reverseDirection = false };
+        }
         int neighbor;
         bool neighborIsReversed;
         if (forward)

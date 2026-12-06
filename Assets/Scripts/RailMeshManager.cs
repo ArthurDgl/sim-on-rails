@@ -92,7 +92,10 @@ public class RailwayMeshManager : MonoBehaviour
         }
 
         if (combine.Count == 0)
+        {
+            GetComponent<MeshFilter>().sharedMesh = null;
             return;
+        }
 
         Mesh combinedMesh = new Mesh();
         combinedMesh.name = "Railway Mesh";

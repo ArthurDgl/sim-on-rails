@@ -1,0 +1,5 @@
+{
+    "name": "IntegrationTests",
+    "includePlatforms": ["Editor"],
+    "optionalUnityReferences": ["TestAssemblies"]
+}

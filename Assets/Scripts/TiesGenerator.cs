@@ -14,7 +14,7 @@ public class TiesGenerator : MonoBehaviour
     public float tieWidth = 0.229f;
     public MeshFilter railsMeshFilter;
 
-    private void Start()
+    private void Awake()
     {
         splineManager = GetComponent<SplineManager>();
     }

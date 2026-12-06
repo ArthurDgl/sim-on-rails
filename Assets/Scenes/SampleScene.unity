@@ -131,6 +131,7 @@ GameObject:
   - component: {fileID: 330585545}
   - component: {fileID: 330585544}
   - component: {fileID: 330585547}
+  - component: {fileID: 1918940703}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -206,11 +207,11 @@ Transform:
   m_GameObject: {fileID: 330585543}
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: -40}
+  m_LocalPosition: {x: 0, y: 0, z: 60}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
-  m_Father: {fileID: 804655830}
+  m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!114 &330585547
 MonoBehaviour:
@@ -266,7 +267,6 @@ GameObject:
   m_Component:
   - component: {fileID: 377211167}
   - component: {fileID: 377211166}
-  - component: {fileID: 377211165}
   m_Layer: 0
   m_Name: PointPlacer
   m_TagString: Untagged
@@ -274,18 +274,6 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!114 &377211165
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 377211164}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 7535647857f7f4cf7b1d3755e5855a00, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::SplineManager
 --- !u!114 &377211166
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -316,7 +304,7 @@ MonoBehaviour:
   branchMarkerLift: 1
   selectNewPointAfterLink: 0
   dragThresholdPixels: 5
-  splineManager: {fileID: 377211165}
+  splineManager: {fileID: 413440687}
   samplesPerSegment: 20
   lineWidth: 0.3
   lineColor: {r: 0.17878835, g: 0.93207544, b: 0.0052758222, a: 1}
@@ -472,7 +460,6 @@ GameObject:
   m_Component:
   - component: {fileID: 413440688}
   - component: {fileID: 413440687}
-  - component: {fileID: 413440691}
   - component: {fileID: 413440689}
   - component: {fileID: 413440690}
   - component: {fileID: 413440695}
@@ -556,21 +543,6 @@ MonoBehaviour:
   railHeight: 0.143
   step: 5
   railsMeshFilter: {fileID: 0}
---- !u!114 &413440691
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 413440686}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 74e67b55e7e7fe999a2c5c991d6d915a, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::SplineGenerator
-  splineManager: {fileID: 0}
-  splinePoints: 4
-  scale: 100
 --- !u!23 &413440692
 MeshRenderer:
   m_ObjectHideFlags: 0
@@ -660,38 +632,6 @@ MonoBehaviour:
   tieLength: 2.438
   tieWidth: 0.229
   railsMeshFilter: {fileID: 0}
---- !u!1 &804655829
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 804655830}
-  m_Layer: 0
-  m_Name: CameraPivot
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!4 &804655830
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 804655829}
-  serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children:
-  - {fileID: 330585546}
-  m_Father: {fileID: 1918940702}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &832575517
 GameObject:
   m_ObjectHideFlags: 0
@@ -819,11 +759,11 @@ MonoBehaviour:
   carSpacing: 16
   schedule:
   - name: S1
-    splineIndex: 0
+    splineIndex: -1
     isReversed: 0
     stationT: 0.5
   - name: S2
-    splineIndex: 1
+    splineIndex: -1
     isReversed: 0
     stationT: 0.5
   logicalTrain:
@@ -1054,46 +994,13 @@ MonoBehaviour:
   m_EditorClassIdentifier: '::'
   locomotivePrefab: {fileID: 2345134398676010016, guid: 5769f7dc1debcb7609d19f097e6c887e, type: 3}
   carPrefab: {fileID: 7248108964622092996, guid: e69aa094662b62355980b711b8c65ee8, type: 3}
---- !u!1 &1918940701
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 1918940702}
-  - component: {fileID: 1918940703}
-  m_Layer: 0
-  m_Name: CameraRig
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!4 &1918940702
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1918940701}
-  serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 100}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children:
-  - {fileID: 804655830}
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!114 &1918940703
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1918940701}
+  m_GameObject: {fileID: 330585543}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: af881e30e5a7a17e99f221584ffd1efc, type: 3}
@@ -1289,7 +1196,7 @@ Transform:
 SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
-  - {fileID: 1918940702}
+  - {fileID: 330585546}
   - {fileID: 410087041}
   - {fileID: 832575519}
   - {fileID: 413440688}

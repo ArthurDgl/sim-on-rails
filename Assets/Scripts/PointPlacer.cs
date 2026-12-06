@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
 public class PointPlacer : MonoBehaviour
@@ -26,14 +25,14 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float edgeMargin = 20f;
 
     [Header("Selection")]
-    [SerializeField] private float pickRadiusPixels = 40f;
+    [SerializeField] private float pickRadiusPixels = 25f;
     [SerializeField] private Color selectedColor = Color.red;
     [SerializeField] private float selectedScale = 1.5f;
     [SerializeField] private Color junctionColor = Color.cyan;
     [SerializeField] private float junctionScale = 1.25f;
     [SerializeField] private Color branchColor = new Color(1f, 0.55f, 0f);
     [SerializeField] private float branchMarkerLift = 1f;
-    [SerializeField] private bool selectNewPointAfterLink = true;
+    [SerializeField] private bool selectNewPointAfterLink = false;
 
     [Header("Dragging")]
     [SerializeField] private float dragThresholdPixels = 5f;
@@ -53,6 +52,8 @@ public class PointPlacer : MonoBehaviour
     private Vector2 pressScreenPos;
     private Vector2 rightPressScreenPos;
     private bool dragMoved;
+    private bool rightClickCandidate;
+    private bool meshesDirty;
 
     private int nextChainId;
     private Material lineMaterial;
@@ -71,14 +72,22 @@ public class PointPlacer : MonoBehaviour
 
         Vector2 screenPos = mouse.position.ReadValue();
 
-        // Right button is also used to rotate the camera: only deselect on a click, not a drag.
         if (mouse.rightButton.wasPressedThisFrame)
+        {
             rightPressScreenPos = screenPos;
-        if (mouse.rightButton.wasReleasedThisFrame &&
-            Vector2.Distance(screenPos, rightPressScreenPos) < dragThresholdPixels)
-            Select(null);
+            rightClickCandidate = !WorldInput.PointerOverUI && !mouse.leftButton.isPressed;
+        }
+        if (mouse.rightButton.isPressed && Vector2.Distance(screenPos, rightPressScreenPos) >= dragThresholdPixels)
+            rightClickCandidate = false;
+        if (mouse.rightButton.wasReleasedThisFrame)
+        {
+            if (rightClickCandidate && !WorldInput.PointerOverUI &&
+                Vector2.Distance(screenPos, rightPressScreenPos) < dragThresholdPixels)
+                Select(null);
+            rightClickCandidate = false;
+        }
 
-        if (mouse.leftButton.wasPressedThisFrame)
+        if (mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.isPressed)
             HandleLeftPress(screenPos);
         else if (dragged != null && mouse.leftButton.isPressed)
             HandleDrag(screenPos);
@@ -90,22 +99,30 @@ public class PointPlacer : MonoBehaviour
     private void LateUpdate()
     {
         Keyboard keyboard = Keyboard.current;
-        if (keyboard == null) return;
+        if (keyboard != null && !WorldInput.EditingText)
+        {
+            if (keyboard.backspaceKey.wasPressedThisFrame) ClearAll();
+            if (keyboard.deleteKey.wasPressedThisFrame) DeleteSelected();
+            if (keyboard.escapeKey.wasPressedThisFrame) Select(null);
+        }
 
-        if (keyboard.backspaceKey.wasPressedThisFrame) ClearAll();
-        if (keyboard.deleteKey.wasPressedThisFrame) DeleteSelected();
-        if (keyboard.escapeKey.wasPressedThisFrame) Select(null);
+        if (meshesDirty && dragged == null)
+            RefreshTrackMeshes();
     }
 
     private void HandleLeftPress(Vector2 screenPos)
     {
-        bool cameraRotating = Keyboard.current != null && Keyboard.current.leftAltKey.isPressed;
-        if (cameraRotating) return;
-
-        if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+        if (WorldInput.PointerOverUI)
             return;
 
         TerrainPoint picked = PickPoint(screenPos);
+        if (HasAttachedTrain())
+        {
+            dragged = null;
+            if (picked != null) Select(picked);
+            Debug.LogWarning("PointPlacer: detach trains before editing the track.");
+            return;
+        }
         if (picked == null)
         {
             dragged = null;
@@ -131,6 +148,11 @@ public class PointPlacer : MonoBehaviour
 
     private void HandleDrag(Vector2 screenPos)
     {
+        if (HasAttachedTrain())
+        {
+            dragged = null;
+            return;
+        }
         if (!dragMoved && Vector2.Distance(screenPos, pressScreenPos) < dragThresholdPixels)
             return;
 
@@ -559,6 +581,11 @@ public class PointPlacer : MonoBehaviour
     public void DeleteSelected()
     {
         if (Selected == null) return;
+        if (HasAttachedTrain())
+        {
+            Debug.LogWarning("PointPlacer: detach trains before editing the track.");
+            return;
+        }
 
         dragged = null;
 
@@ -653,6 +680,8 @@ public class PointPlacer : MonoBehaviour
             return;
         }
 
+        meshesDirty = true;
+
         if (chain.points.Count < 2)
         {
             if (chain.splineIndex >= 0) RebuildAllSplines();
@@ -742,6 +771,8 @@ public class PointPlacer : MonoBehaviour
     {
         if (splineManager == null) return;
 
+        meshesDirty = true;
+        InvalidateTrainRoutes();
         splineManager.ClearSplines();
 
         foreach (PointChain chain in Chains)
@@ -769,6 +800,12 @@ public class PointPlacer : MonoBehaviour
 
     public void ClearAll()
     {
+        if (HasAttachedTrain())
+        {
+            Debug.LogWarning("PointPlacer: detach trains before editing the track.");
+            return;
+        }
+
         Select(null);
         dragged = null;
 
@@ -789,7 +826,61 @@ public class PointPlacer : MonoBehaviour
         Junctions.Clear();
 
         if (splineManager != null)
+        {
+            InvalidateTrainRoutes();
             splineManager.ClearSplines();
+        }
+        meshesDirty = true;
+    }
+
+    private bool HasAttachedTrain()
+    {
+        foreach (Train train in FindObjectsByType<Train>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            if (train.splineManager == splineManager && train.attached) return true;
+        return false;
+    }
+
+    private void InvalidateTrainRoutes()
+    {
+        foreach (Train train in FindObjectsByType<Train>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (train.splineManager != splineManager) continue;
+
+            train.history?.splineIndices.Clear();
+            train.history?.isReversed.Clear();
+            train.pathFollowing = null;
+            train.autoDrive = false;
+            train.velocity = 0f;
+            train.goal = new PathPosition(-1, true);
+            train.realGoal = new PathStop(new PathPosition(-1, true), 0f);
+
+            if (train is ScheduledTrain scheduled && scheduled.schedule != null)
+                foreach (TrainStation station in scheduled.schedule)
+                    if (station != null) station.splineIndex = -1;
+        }
+    }
+
+    private void RefreshTrackMeshes()
+    {
+        meshesDirty = false;
+        if (splineManager == null) return;
+
+        RailsGenerator rails = splineManager.GetComponent<RailsGenerator>();
+        TiesGenerator ties = splineManager.GetComponent<TiesGenerator>();
+        RailwayMeshManager meshes = splineManager.GetComponent<RailwayMeshManager>();
+        if (splineManager.SplineCount() == 0)
+        {
+            if (meshes != null)
+            {
+                meshes.SetRails(null);
+                meshes.SetTies(null);
+            }
+            return;
+        }
+
+        if (meshes == null) return;
+        if (rails != null) rails.GenerateAllRails();
+        if (ties != null) ties.GenerateAllTies();
     }
 
     #endregion

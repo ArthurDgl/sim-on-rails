@@ -1,5 +1,15 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+
+public static class WorldInput
+{
+    public static bool PointerOverUI => EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
+
+    public static bool EditingText => EventSystem.current != null &&
+        EventSystem.current.currentSelectedGameObject != null &&
+        EventSystem.current.currentSelectedGameObject.GetComponent<IUpdateSelectedHandler>() != null;
+}
 
 public class RTSCameraController : MonoBehaviour
 {
@@ -7,7 +17,7 @@ public class RTSCameraController : MonoBehaviour
     public float moveSpeed = 40f;
     [Tooltip("Speed multiplier while Shift (left or right) is held.")]
     public float sprintMultiplier = 3f;
-    public float movementSmoothing = 10f;
+    public float movementSmoothing = 8f;
     public bool edgeScrolling = false;
     public float edgeSize = 15f;
 
@@ -20,9 +30,9 @@ public class RTSCameraController : MonoBehaviour
     [Tooltip("Fraction of the current distance changed per mouse wheel notch (0.12 = 12%).")]
     [Range(0.02f, 0.4f)] public float zoomPercent = 0.12f;
     public float zoomSmoothing = 10f;
-    public float minZoom = 10f;
+    public float minZoom = 5f;
     [Tooltip("Ignored when 'Auto Max Zoom' is on and a Terrain is assigned.")]
-    public float maxZoom = 150f;
+    public float maxZoom = 200f;
     [Tooltip("Max zoom is computed so the whole terrain fits on screen.")]
     public bool autoMaxZoom = true;
     [Tooltip("Press Home to jump to the global view with this pitch.")]
@@ -30,8 +40,8 @@ public class RTSCameraController : MonoBehaviour
 
     [Header("Rotation (hold right mouse button and drag)")]
     public float rotationSpeed = 15f;
-    public float minPitch = 30f;
-    public float maxPitch = 85f;
+    public float minPitch = 2f;
+    public float maxPitch = 90f;
 
     private Vector3 focusTarget;
     private Vector3 focus;
@@ -40,6 +50,7 @@ public class RTSCameraController : MonoBehaviour
     private float zoom;
     private float yaw;
     private float pitch;
+    private bool rotating;
 
     void Start()
     {
@@ -88,10 +99,10 @@ public class RTSCameraController : MonoBehaviour
             return;
         }
 
-        HandleMovement();
+        if (!WorldInput.EditingText) HandleMovement();
         HandleZoom();
         HandleRotation();
-        HandleOverviewShortcut();
+        if (!WorldInput.EditingText) HandleOverviewShortcut();
     }
 
     void HandleOverviewShortcut()
@@ -162,7 +173,7 @@ public class RTSCameraController : MonoBehaviour
 
         Vector3 direction = forward * vertical + right * horizontal;
 
-        if (edgeScrolling && mouse != null)
+        if (edgeScrolling && mouse != null && !WorldInput.PointerOverUI)
         {
             Vector2 mousePosition = mouse.position.ReadValue();
 
@@ -189,7 +200,7 @@ public class RTSCameraController : MonoBehaviour
 
     void HandleZoom()
     {
-        if (Mouse.current == null) return;
+        if (Mouse.current == null || WorldInput.PointerOverUI) return;
 
         float scroll = Mouse.current.scroll.ReadValue().y;
         if (Mathf.Approximately(scroll, 0f)) return;
@@ -205,7 +216,12 @@ public class RTSCameraController : MonoBehaviour
         Mouse mouse = Mouse.current;
         if (mouse == null) return;
 
-        if (mouse.rightButton.isPressed)
+        if (mouse.rightButton.wasPressedThisFrame)
+            rotating = !WorldInput.PointerOverUI && !mouse.leftButton.isPressed;
+        if (mouse.rightButton.wasReleasedThisFrame)
+            rotating = false;
+
+        if (rotating && mouse.rightButton.isPressed)
         {
             Vector2 delta = mouse.delta.ReadValue();
 

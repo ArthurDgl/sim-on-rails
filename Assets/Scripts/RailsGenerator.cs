@@ -14,7 +14,7 @@ public class RailsGenerator : MonoBehaviour
     public float step = 5f;
     public MeshFilter railsMeshFilter;
 
-    void Start()
+    void Awake()
     {
         splineManager = GetComponent<SplineManager>();
     }
@@ -22,6 +22,11 @@ public class RailsGenerator : MonoBehaviour
     public void GenerateRail(int splineIndex, bool addToExisting)
     {
         if (splineManager.SplineCount() <= splineIndex) return;
+        if (step <= 0f)
+        {
+            Debug.LogWarning("Rail step must be greater than zero.", this);
+            return;
+        }
 
         List<Vector3> vertices = new List<Vector3>();
         List<int> triangles = new List<int>();
@@ -35,9 +40,10 @@ public class RailsGenerator : MonoBehaviour
         while (t < 1f && !reachedEnd)
         {
             StepResult result = splineManager.StepDistance(changedSplineIndex, t, step);
-            if(result.reachedEnd) { reachedEnd = true; changedSplineIndex = result.newSplineIndex; }
+            if (result.reachedEnd) reachedEnd = true;
 
-            float nextT = result.newT;
+            float nextT = reachedEnd ? 1f : result.newT;
+            if (nextT <= t) break;
 
             Vector3 p1 = splineManager.ComputePoint(splineIndex, t);
             Vector3 p2 = splineManager.ComputePoint(changedSplineIndex, nextT);

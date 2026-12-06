@@ -17,23 +17,35 @@ public class ScheduledTrain : MultiTrain
 
     public void StartSchedule()
     {
-        SetNextGoal();
         Unpause();
     }
 
-    void SetNextGoal()
+    bool SetNextGoal()
     {
+        if (!attached || splineManager == null || logicalTrain == null ||
+            logicalTrain.schedule == null || logicalTrain.schedule.Count == 0)
+        {
+            Debug.LogWarning("Attach the train and assign a schedule before starting it.", this);
+            return false;
+        }
+
         int nextStationIndex = logicalTrain.getNextStationIndex();
         TrainStation nextStation = logicalTrain.schedule[nextStationIndex];
+        if (nextStation == null || nextStation.splineIndex < 0 || nextStation.splineIndex >= splineManager.SplineCount())
+        {
+            Debug.LogWarning("The next station must reference a valid spline.", this);
+            return false;
+        }
 
         realGoal = new PathStop(nextStation);
+        pathFollowing = null;
         StartDriveToGoal();
+        return pathFollowing != null;
     }
 
     public void Unpause()
     {
-        SetNextGoal();
-        autoDrive = true;
+        autoDrive = SetNextGoal();
     }
 
     public override void OnArrive()
