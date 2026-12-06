@@ -8,7 +8,7 @@ public class TrainListPanel : MonoBehaviour
     private const float Top = 52f;
     private const float HeaderHeight = 28f;
     private const float CollapsedRowHeight = 28f;
-    private const float ExpandedRowHeightBase = 122f;
+    private const float ExpandedRowHeightBase = 146f;
     private const float MaxListHeight = 320f;
     private const float ScheduleRowHeight = 24f;
     private const float DropdownItemHeight = 22f;
@@ -142,6 +142,12 @@ public class TrainListPanel : MonoBehaviour
             GUILayout.EndHorizontal();
 
             DrawSchedule(train, ref pending);
+
+            if (GUILayout.Button(train.IsDriving ? "Stop" : "Drive", GUILayout.Height(20f)))
+            {
+                bool driving = train.IsDriving;
+                pending = () => { if (driving) train.StopSchedule(); else train.StartSchedule(); };
+            }
 
             if (GUILayout.Button("Delete", GUILayout.Height(20f)))
                 toDelete = train;

@@ -32,6 +32,22 @@ public class ScheduledTrain : MultiTrain
         Unpause();
     }
 
+    // True from the schedule start until it is stopped, including while waiting at a station.
+    private bool scheduleRunning;
+
+    public bool IsDriving => scheduleRunning || autoDrive;
+
+    public void StopSchedule()
+    {
+        scheduleRunning = false;
+        StopAllCoroutines();
+        autoDrive = false;
+        manualGoal = false;
+        pathFollowing = null;
+        throttle = 0f;
+        brake = 1f;
+    }
+
     bool SetNextGoal()
     {
         manualGoal = false;
@@ -60,6 +76,7 @@ public class ScheduledTrain : MultiTrain
     public void Unpause()
     {
         autoDrive = SetNextGoal();
+        scheduleRunning = autoDrive;
     }
 
     public override void OnArrive()
@@ -67,6 +84,7 @@ public class ScheduledTrain : MultiTrain
         if (manualGoal)
         {
             manualGoal = false;
+            scheduleRunning = false;
             return;
         }
 
