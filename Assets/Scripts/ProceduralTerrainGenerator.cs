@@ -124,6 +124,8 @@ public class ProceduralTerrainGenerator : MonoBehaviour
 
         data.SetHeights(0, 0, ComputeHeights(data.heightmapResolution, offsets));
         PaintBiomes(data, offsets);
+        if (TryGetComponent(out TerrainSplineFlattener flattener))
+            flattener.CaptureBaseHeights();
 
         if (waterPlane != null && borderStyle == BorderStyle.Island)
         {

@@ -51,34 +51,48 @@ public class RTSCameraController : MonoBehaviour
     private float yaw;
     private float pitch;
     private bool rotating;
+    private bool panning;
+    private Plane panPlane;
+    private Vector3 panAnchor;
 
     void Start()
     {
         Camera cam = GetComponent<Camera>();
-        if (autoMaxZoom && terrain != null && terrain.terrainData != null && cam != null)
-            maxZoom = Mathf.Max(minZoom * 2f, ComputeOverviewZoom(cam));
-
-        if (cam != null)
-            cam.farClipPlane = Mathf.Max(cam.farClipPlane, maxZoom * 3f);
-
         Vector3 euler = transform.eulerAngles;
         yaw = euler.y;
         pitch = Mathf.Clamp(NormalizeAngle(euler.x), minPitch, maxPitch);
 
-        float planeY = terrain != null ? terrain.transform.position.y : 0f;
-        Plane ground = new Plane(Vector3.up, new Vector3(0f, planeY, 0f));
-        Ray ray = new Ray(transform.position, transform.forward);
-
-        if (ground.Raycast(ray, out float distance) && distance > 0.1f)
+        if (terrain != null && terrain.terrainData != null && cam != null)
         {
-            focus = ray.GetPoint(distance);
-            zoom = distance;
+            Vector3 origin = terrain.transform.position;
+            Vector3 size = terrain.terrainData.size;
+            focus = new Vector3(origin.x + size.x * 0.5f, 0f, origin.z + size.z * 0.5f);
+            focus.y = GroundHeightAt(focus);
+            pitch = Mathf.Clamp(overviewPitch, minPitch, maxPitch);
+            float overviewZoom = Mathf.Max(minZoom * 2f, ComputeOverviewZoom(cam, focus));
+            maxZoom = autoMaxZoom ? overviewZoom : Mathf.Max(maxZoom, overviewZoom);
+            zoom = overviewZoom;
         }
         else
         {
-            zoom = 60f;
-            focus = transform.position + transform.forward * zoom;
+            float planeY = terrain != null ? terrain.transform.position.y : 0f;
+            Plane ground = new Plane(Vector3.up, new Vector3(0f, planeY, 0f));
+            Ray ray = new Ray(transform.position, transform.forward);
+
+            if (ground.Raycast(ray, out float distance) && distance > 0.1f)
+            {
+                focus = ray.GetPoint(distance);
+                zoom = distance;
+            }
+            else
+            {
+                zoom = 60f;
+                focus = transform.position + transform.forward * zoom;
+            }
         }
+
+        if (cam != null)
+            cam.farClipPlane = Mathf.Max(cam.farClipPlane, maxZoom * 3f);
 
         zoom = Mathf.Clamp(zoom, minZoom, maxZoom);
         targetZoom = zoom;
@@ -101,6 +115,7 @@ public class RTSCameraController : MonoBehaviour
 
         if (!WorldInput.EditingText) HandleMovement();
         HandleZoom();
+        HandlePan();
         HandleRotation();
         if (!WorldInput.EditingText) HandleOverviewShortcut();
     }
@@ -115,6 +130,16 @@ public class RTSCameraController : MonoBehaviour
             Vector3 origin = terrain.transform.position;
             Vector3 size = terrain.terrainData.size;
             focusTarget = new Vector3(origin.x + size.x * 0.5f, focusTarget.y, origin.z + size.z * 0.5f);
+            pitch = Mathf.Clamp(overviewPitch, minPitch, maxPitch);
+            Camera cam = GetComponent<Camera>();
+            if (cam != null)
+            {
+                Vector3 center = focusTarget;
+                center.y = GroundHeightAt(center);
+                float overviewZoom = Mathf.Max(minZoom * 2f, ComputeOverviewZoom(cam, center));
+                maxZoom = autoMaxZoom ? overviewZoom : Mathf.Max(maxZoom, overviewZoom);
+                cam.farClipPlane = Mathf.Max(cam.farClipPlane, maxZoom * 3f);
+            }
         }
 
         targetZoom = maxZoom;
@@ -122,16 +147,26 @@ public class RTSCameraController : MonoBehaviour
         ClampFocus();
     }
 
-    float ComputeOverviewZoom(Camera cam)
+    float ComputeOverviewZoom(Camera cam, Vector3 center)
     {
+        Vector3 origin = terrain.transform.position;
         Vector3 size = terrain.terrainData.size;
-        float vFov = cam.fieldOfView * Mathf.Deg2Rad;
-        float hFov = 2f * Mathf.Atan(Mathf.Tan(vFov * 0.5f) * cam.aspect);
+        Quaternion inverseRotation = Quaternion.Inverse(Quaternion.Euler(pitch, yaw, 0f));
+        float verticalTangent = Mathf.Tan(cam.fieldOfView * Mathf.Deg2Rad * 0.5f);
+        float horizontalTangent = verticalTangent * cam.aspect;
+        float distance = 0f;
 
-        float fitWidth = size.x * 0.5f / Mathf.Tan(hFov * 0.5f);
-        float fitLength = size.z * 0.5f / Mathf.Tan(vFov * 0.5f);
+        for (int x = 0; x <= 1; x++)
+            for (int y = 0; y <= 1; y++)
+                for (int z = 0; z <= 1; z++)
+                {
+                    Vector3 corner = origin + Vector3.Scale(size, new Vector3(x, y, z));
+                    Vector3 local = inverseRotation * (corner - center);
+                    distance = Mathf.Max(distance, Mathf.Abs(local.x) / horizontalTangent - local.z,
+                        Mathf.Abs(local.y) / verticalTangent - local.z, cam.nearClipPlane - local.z);
+                }
 
-        return Mathf.Max(fitWidth, fitLength) * 1.25f;
+        return distance * 1.05f;
     }
 
     void LateUpdate()
@@ -186,9 +221,7 @@ public class RTSCameraController : MonoBehaviour
         if (direction.sqrMagnitude > 1f)
             direction.Normalize();
 
-        float speed = moveSpeed;
-
-        speed *= Mathf.Lerp(0.5f, 1.5f, Mathf.InverseLerp(minZoom, maxZoom, targetZoom));
+        float speed = moveSpeed * zoom / 60f;
 
         if (keyboard != null && keyboard.shiftKey.isPressed)
             speed *= sprintMultiplier;
@@ -209,6 +242,45 @@ public class RTSCameraController : MonoBehaviour
             scroll /= 120f;
 
         targetZoom = Mathf.Clamp(targetZoom * (1f - scroll * zoomPercent), minZoom, maxZoom);
+    }
+
+    void HandlePan()
+    {
+        Mouse mouse = Mouse.current;
+        Camera cam = GetComponent<Camera>();
+        if (mouse == null || cam == null) return;
+
+        Keyboard keyboard = Keyboard.current;
+        bool altHeld = keyboard != null && keyboard.altKey.isPressed;
+        bool panHeld = mouse.middleButton.isPressed || (altHeld && mouse.leftButton.isPressed);
+        bool panStarted = mouse.middleButton.wasPressedThisFrame ||
+            (altHeld && mouse.leftButton.wasPressedThisFrame);
+
+        if (!panHeld) panning = false;
+        if (panStarted && !WorldInput.PointerOverUI && !mouse.rightButton.isPressed)
+        {
+            focusTarget = focus;
+            Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
+            float height = focus.y;
+            TerrainCollider terrainCollider = terrain != null ? terrain.GetComponent<TerrainCollider>() : null;
+            if (terrainCollider != null && terrainCollider.Raycast(ray, out RaycastHit hit, cam.farClipPlane))
+                height = hit.point.y;
+            panPlane = new Plane(Vector3.up, new Vector3(0f, height, 0f));
+            panning = panPlane.Raycast(ray, out float distance);
+            if (panning) panAnchor = ray.GetPoint(distance);
+        }
+
+        if (panning && panHeld)
+        {
+            Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
+            if (panPlane.Raycast(ray, out float distance))
+            {
+                Vector3 previousTarget = focusTarget;
+                focusTarget += panAnchor - ray.GetPoint(distance);
+                ClampFocus();
+                focus += focusTarget - previousTarget;
+            }
+        }
     }
 
     void HandleRotation()
@@ -238,9 +310,8 @@ public class RTSCameraController : MonoBehaviour
         Vector3 origin = terrain.transform.position;
         Vector3 size = terrain.terrainData.size;
 
-        float farT = Mathf.InverseLerp(maxZoom * 0.4f, maxZoom, targetZoom);
-        float marginX = Mathf.Lerp(boundsMargin, size.x * 0.5f, farT);
-        float marginZ = Mathf.Lerp(boundsMargin, size.z * 0.5f, farT);
+        float marginX = Mathf.Clamp(boundsMargin, 0f, size.x * 0.5f);
+        float marginZ = Mathf.Clamp(boundsMargin, 0f, size.z * 0.5f);
 
         focusTarget.x = Mathf.Clamp(focusTarget.x, origin.x + marginX, origin.x + size.x - marginX);
         focusTarget.z = Mathf.Clamp(focusTarget.z, origin.z + marginZ, origin.z + size.z - marginZ);

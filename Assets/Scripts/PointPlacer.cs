@@ -32,7 +32,6 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float junctionScale = 1.25f;
     [SerializeField] private Color branchColor = new Color(1f, 0.55f, 0f);
     [SerializeField] private float branchMarkerLift = 1f;
-    [SerializeField] private bool selectNewPointAfterLink = false;
 
     [Header("Dragging")]
     [SerializeField] private float dragThresholdPixels = 5f;
@@ -43,17 +42,24 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float lineWidth = 0.3f;
     [SerializeField] private Color lineColor = Color.yellow;
 
+    [Header("Terrain")]
+    [SerializeField] private TerrainSplineFlattener terrainFlattener;
+    [SerializeField] private bool sculptTerrain = true;
+    [SerializeField] private bool sculptWhileDragging;
+
     public List<TerrainPoint> Points { get; } = new List<TerrainPoint>();
     public List<PointChain> Chains { get; } = new List<PointChain>();
     public List<PointJunction> Junctions { get; } = new List<PointJunction>();
     public TerrainPoint Selected { get; private set; }
 
     private TerrainPoint dragged;
+    private TerrainPoint pendingLink;
     private Vector2 pressScreenPos;
     private Vector2 rightPressScreenPos;
     private bool dragMoved;
     private bool rightClickCandidate;
     private bool meshesDirty;
+    private readonly HashSet<PointChain> pendingTerrainSculpt = new HashSet<PointChain>();
 
     private int nextChainId;
     private Material lineMaterial;
@@ -63,6 +69,30 @@ public class PointPlacer : MonoBehaviour
     {
         if (cam == null) cam = Camera.main;
         propertyBlock = new MaterialPropertyBlock();
+    }
+
+    private void Start()
+    {
+        if (!sculptTerrain || terrainFlattener != null) return;
+
+        if (terrain != null)
+        {
+            terrainFlattener = terrain.GetComponent<TerrainSplineFlattener>();
+            if (terrainFlattener == null)
+            {
+                terrainFlattener = terrain.gameObject.AddComponent<TerrainSplineFlattener>();
+                terrainFlattener.heightOffset = heightOffset;
+            }
+        }
+
+        if (terrainFlattener == null)
+            terrainFlattener = FindFirstObjectByType<TerrainSplineFlattener>();
+
+        if (terrainFlattener == null && Terrain.activeTerrain != null)
+        {
+            terrainFlattener = Terrain.activeTerrain.gameObject.AddComponent<TerrainSplineFlattener>();
+            terrainFlattener.heightOffset = heightOffset;
+        }
     }
 
     private void Update()
@@ -87,13 +117,24 @@ public class PointPlacer : MonoBehaviour
             rightClickCandidate = false;
         }
 
-        if (mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.isPressed)
+        Keyboard keyboard = Keyboard.current;
+        bool altHeld = keyboard != null && keyboard.altKey.isPressed;
+        if (mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.isPressed && !altHeld)
             HandleLeftPress(screenPos);
         else if (dragged != null && mouse.leftButton.isPressed)
             HandleDrag(screenPos);
 
         if (mouse.leftButton.wasReleasedThisFrame)
+        {
+            CompletePendingLink();
+            if (!sculptWhileDragging)
+            {
+                foreach (PointChain chain in pendingTerrainSculpt)
+                    SculptTerrain(chain);
+                pendingTerrainSculpt.Clear();
+            }
             dragged = null;
+        }
     }
 
     private void LateUpdate()
@@ -133,17 +174,26 @@ public class PointPlacer : MonoBehaviour
         bool sameJunction = Selected != null && Selected.junction != null && picked.junction == Selected.junction;
         bool isLinkClick = Selected != null && picked != Selected && !sameJunction;
 
-        if (isLinkClick && TryLinkPoints(Selected, picked))
-        {
-            dragged = null;
-            Select(null);
-            return;
-        }
+        pendingLink = isLinkClick ? picked : null;
+        if (!isLinkClick)
+            Select(picked);
 
-        Select(picked);
         dragged = picked;
         pressScreenPos = screenPos;
         dragMoved = false;
+    }
+
+    // A press on another point only links on release, so it can still become a drag.
+    private void CompletePendingLink()
+    {
+        TerrainPoint target = pendingLink;
+        pendingLink = null;
+        if (target == null || dragMoved || Selected == null) return;
+
+        if (TryLinkPoints(Selected, target))
+            Select(null);
+        else
+            Select(target);
     }
 
     private void HandleDrag(Vector2 screenPos)
@@ -157,6 +207,11 @@ public class PointPlacer : MonoBehaviour
             return;
 
         dragMoved = true;
+        if (pendingLink != null)
+        {
+            Select(pendingLink);
+            pendingLink = null;
+        }
         DragPoint(dragged, screenPos);
     }
 
@@ -208,6 +263,14 @@ public class PointPlacer : MonoBehaviour
 
         bool extendsSelected = Selected != null;
 
+        if (extendsSelected && IsMiddlePoint(Selected))
+        {
+            TerrainPoint branchStart = CreatePoint(position, CreateChain(), 0);
+            CreateSwitch(Selected, branchStart);
+            Select(branchStart);
+            return;
+        }
+
         PointChain chain;
         int insertAt;
 
@@ -225,8 +288,14 @@ public class PointPlacer : MonoBehaviour
         TerrainPoint newPoint = CreatePoint(position, chain, insertAt);
         RefreshChain(chain);
 
-        if (extendsSelected && selectNewPointAfterLink)
-            Select(newPoint);
+        Select(newPoint);
+    }
+
+    private static bool IsMiddlePoint(TerrainPoint point)
+    {
+        List<TerrainPoint> points = point.chain.points;
+        int index = points.IndexOf(point);
+        return index > 0 && index < points.Count - 1;
     }
 
     private static int GetInsertIndexNextTo(TerrainPoint anchor)
@@ -393,6 +462,9 @@ public class PointPlacer : MonoBehaviour
             return false;
         }
 
+        if (TryAddBranch(a, b) || TryAddBranch(b, a))
+            return true;
+
         if (a.junction != null || b.junction != null)
         {
             Debug.LogWarning("PointPlacer: one of these points is already part of a junction.");
@@ -421,6 +493,21 @@ public class PointPlacer : MonoBehaviour
         }
 
         return TryJoinSplines(a, b);
+    }
+
+    // Attaches a free spline end as the alternative route of a junction that only joins two ends.
+    private bool TryAddBranch(TerrainPoint member, TerrainPoint end)
+    {
+        PointJunction junction = member.junction;
+        if (junction == null || junction.branch != null || end.junction != null) return false;
+        if (!TryGetEnd(end, out _)) return false;
+        if (junction.Members().Any(m => m.chain == end.chain)) return false;
+
+        junction.branch = AddJunctionEndPoint(end, junction.source.position);
+        AddJunctionMember(junction.branch, junction);
+        RebuildAllSplines();
+        RefreshJunctionVisuals(junction);
+        return true;
     }
 
     private void AbsorbPoint(TerrainPoint point, PointChain target, int insertAt)
@@ -488,9 +575,9 @@ public class PointPlacer : MonoBehaviour
             return false;
         }
 
-        SetPointPosition(b, a.position);
+        TerrainPoint closing = AddJunctionEndPoint(a, b.position);
 
-        PointJunction junction = new PointJunction { source = a, main = b };
+        PointJunction junction = new PointJunction { source = b, main = closing };
         AddJunction(junction);
         RebuildAllSplines();
         RefreshJunctionVisuals(junction);
@@ -505,36 +592,65 @@ public class PointPlacer : MonoBehaviour
         PointChain secondChain = CreateChain();
         TerrainPoint twin = new TerrainPoint(0, host.position, null) { chain = secondChain };
 
-        List<TerrainPoint> tail = mainChain.points.GetRange(hostIndex + 1, mainChain.points.Count - (hostIndex + 1));
-        mainChain.points.RemoveRange(hostIndex + 1, tail.Count);
+        // The branch leaves along the side it is best aligned with; the host stays on the opposite (source) side.
+        Vector3 toBranch = branch.position - host.position;
+        Vector3 toPrevious = mainChain.points[hostIndex - 1].position - host.position;
+        Vector3 toNext = mainChain.points[hostIndex + 1].position - host.position;
+        bool branchFollowsNext = Vector3.Dot(toBranch, toNext) >= Vector3.Dot(toBranch, toPrevious);
 
-        secondChain.points.Add(twin);
-        secondChain.points.AddRange(tail);
-        foreach (TerrainPoint point in tail)
-            point.chain = secondChain;
+        if (branchFollowsNext)
+        {
+            List<TerrainPoint> tail = mainChain.points.GetRange(hostIndex + 1, mainChain.points.Count - (hostIndex + 1));
+            mainChain.points.RemoveRange(hostIndex + 1, tail.Count);
+
+            secondChain.points.Add(twin);
+            secondChain.points.AddRange(tail);
+            foreach (TerrainPoint point in tail)
+                point.chain = secondChain;
+        }
+        else
+        {
+            List<TerrainPoint> head = mainChain.points.GetRange(0, hostIndex);
+            mainChain.points.RemoveRange(0, hostIndex);
+
+            secondChain.points.AddRange(head);
+            secondChain.points.Add(twin);
+            foreach (TerrainPoint point in head)
+                point.chain = secondChain;
+        }
         Points.Add(twin);
 
         Reindex(mainChain);
         Reindex(secondChain);
 
-        SetPointPosition(branch, host.position);
+        TerrainPoint branchEnd = AddJunctionEndPoint(branch, host.position);
 
-        PointJunction junction = new PointJunction { source = host, main = twin, branch = branch };
+        PointJunction junction = new PointJunction { source = host, main = twin, branch = branchEnd };
         AddJunction(junction);
         RebuildAllSplines();
         RefreshJunctionVisuals(junction);
         return true;
     }
 
+    // Keeps the existing end point in place and extends its chain with a new point at the junction.
+    private TerrainPoint AddJunctionEndPoint(TerrainPoint end, Vector3 position)
+    {
+        TryGetEnd(end, out bool isStart);
+        return CreatePoint(position, end.chain, isStart ? 0 : end.chain.points.Count);
+    }
+
     private void AddJunction(PointJunction junction)
     {
         foreach (TerrainPoint member in junction.Members())
-        {
-            member.junction = junction;
-            if (member.marker != null)
-                member.marker.transform.position = MarkerPosition(member);
-        }
+            AddJunctionMember(member, junction);
         Junctions.Add(junction);
+    }
+
+    private void AddJunctionMember(TerrainPoint member, PointJunction junction)
+    {
+        member.junction = junction;
+        if (member.marker != null)
+            member.marker.transform.position = MarkerPosition(member);
     }
 
     private void DissolveJunction(PointJunction junction)
@@ -635,12 +751,12 @@ public class PointPlacer : MonoBehaviour
                 SetPointPosition(member, position);
         }
 
-        RefreshChain(point.chain);
+        RefreshChain(point.chain, sculptWhileDragging);
         if (junction != null)
         {
             foreach (TerrainPoint member in junction.Members())
                 if (member.chain != point.chain)
-                    RefreshChain(member.chain);
+                    RefreshChain(member.chain, sculptWhileDragging);
         }
     }
 
@@ -672,7 +788,7 @@ public class PointPlacer : MonoBehaviour
 
     #region Splines
 
-    private void RefreshChain(PointChain chain)
+    private void RefreshChain(PointChain chain, bool sculpt = true)
     {
         if (splineManager == null)
         {
@@ -686,6 +802,7 @@ public class PointPlacer : MonoBehaviour
         {
             if (chain.splineIndex >= 0) RebuildAllSplines();
             else if (chain.line != null) chain.line.positionCount = 0;
+            UpdateTerrainPath(chain, sculpt);
             return;
         }
 
@@ -703,6 +820,32 @@ public class PointPlacer : MonoBehaviour
         }
 
         RedrawChainAndNeighbors(chain);
+        UpdateTerrainPath(chain, sculpt);
+    }
+
+    private void UpdateTerrainPath(PointChain chain, bool sculpt)
+    {
+        if (!sculptTerrain || terrainFlattener == null || chain == null) return;
+
+        if (sculpt)
+        {
+            pendingTerrainSculpt.Remove(chain);
+            SculptTerrain(chain);
+        }
+        else
+        {
+            pendingTerrainSculpt.Add(chain);
+        }
+    }
+
+    private void SculptTerrain(PointChain chain)
+    {
+        if (!sculptTerrain || terrainFlattener == null || chain == null) return;
+
+        if (splineManager == null || chain.splineIndex < 0 || chain.splineIndex >= splineManager.SplineCount())
+            terrainFlattener.RemovePath(chain.id);
+        else
+            terrainFlattener.SetPath(chain.id, splineManager, chain.splineIndex);
     }
 
     private static Vector3[] PositionsOf(PointChain chain)
@@ -789,10 +932,15 @@ public class PointPlacer : MonoBehaviour
 
         foreach (PointChain chain in Chains)
             RedrawLine(chain);
+
+        foreach (PointChain chain in Chains)
+            UpdateTerrainPath(chain, true);
     }
 
     private void RemoveEmptyChain(PointChain chain)
     {
+        if (terrainFlattener != null)
+            terrainFlattener.RemovePath(chain.id);
         if (chain.line != null)
             Destroy(chain.line.gameObject);
         Chains.Remove(chain);
@@ -824,6 +972,9 @@ public class PointPlacer : MonoBehaviour
         Points.Clear();
         Chains.Clear();
         Junctions.Clear();
+        pendingTerrainSculpt.Clear();
+        if (terrainFlattener != null)
+            terrainFlattener.ClearPaths();
 
         if (splineManager != null)
         {

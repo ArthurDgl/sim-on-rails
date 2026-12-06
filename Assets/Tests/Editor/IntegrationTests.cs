@@ -95,3 +95,55 @@ public class IntegrationTests
         }
     }
 }
+
+public class CameraControllerTests
+{
+    [TestCase(0f, 1.777778f)]
+    [TestCase(45f, 0.75f)]
+    public void StartFitsTerrainAndAllowsPanningAtOverview(float yaw, float aspect)
+    {
+        TerrainData data = new TerrainData { heightmapResolution = 33, size = new Vector3(600f, 80f, 400f) };
+        GameObject terrainObject = Terrain.CreateTerrainGameObject(data);
+        GameObject cameraObject = new GameObject("Camera test");
+
+        try
+        {
+            terrainObject.transform.position = new Vector3(100f, 20f, -200f);
+            Camera camera = cameraObject.AddComponent<Camera>();
+            camera.aspect = aspect;
+            cameraObject.transform.rotation = Quaternion.Euler(45f, yaw, 0f);
+            Type controllerType = Type.GetType("RTSCameraController, Assembly-CSharp");
+            Assert.That(controllerType, Is.Not.Null);
+            Component controller = cameraObject.AddComponent(controllerType);
+            controllerType.GetField("terrain").SetValue(controller, terrainObject.GetComponent<Terrain>());
+            controllerType.GetMethod("Start", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(controller, null);
+            controllerType.GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(controller, null);
+
+            Vector3 origin = terrainObject.transform.position;
+            Vector3 size = data.size;
+            for (int x = 0; x <= 1; x++)
+                for (int y = 0; y <= 1; y++)
+                    for (int z = 0; z <= 1; z++)
+                    {
+                        Vector3 point = origin + Vector3.Scale(size, new Vector3(x, y, z));
+                        Vector3 viewport = camera.WorldToViewportPoint(point);
+                        Assert.That(viewport.z, Is.GreaterThan(camera.nearClipPlane));
+                        Assert.That(viewport.x, Is.InRange(0f, 1f));
+                        Assert.That(viewport.y, Is.InRange(0f, 1f));
+                    }
+
+            FieldInfo targetField = controllerType.GetField("focusTarget", BindingFlags.Instance | BindingFlags.NonPublic);
+            Vector3 target = (Vector3)targetField.GetValue(controller);
+            target.x += 50f;
+            targetField.SetValue(controller, target);
+            controllerType.GetMethod("ClampFocus", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(controller, null);
+            Assert.That(((Vector3)targetField.GetValue(controller)).x, Is.EqualTo(target.x).Within(0.001f));
+        }
+        finally
+        {
+            UnityEngine.Object.DestroyImmediate(cameraObject);
+            UnityEngine.Object.DestroyImmediate(terrainObject);
+            UnityEngine.Object.DestroyImmediate(data);
+        }
+    }
+}
