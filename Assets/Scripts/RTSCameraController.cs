@@ -1,14 +1,39 @@
 using UnityEngine;
+using System.Collections.Generic;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
 public static class WorldInput
 {
-    public static bool PointerOverUI => EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
+    private static readonly Dictionary<object, Rect> GuiRects = new Dictionary<object, Rect>();
 
-    public static bool EditingText => EventSystem.current != null &&
+    // Rects are in IMGUI coordinates (origin top-left).
+    public static void SetGuiRect(object owner, Rect? rect)
+    {
+        if (rect.HasValue) GuiRects[owner] = rect.Value;
+        else GuiRects.Remove(owner);
+    }
+
+    private static bool PointerOverGui()
+    {
+        Mouse mouse = Mouse.current;
+        if (mouse == null || GuiRects.Count == 0) return false;
+
+        Vector2 position = mouse.position.ReadValue();
+        position.y = Screen.height - position.y;
+        foreach (Rect rect in GuiRects.Values)
+        {
+            if (rect.Contains(position)) return true;
+        }
+        return false;
+    }
+
+    public static bool PointerOverUI => PointerOverGui() ||
+        (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject());
+
+    public static bool EditingText => GUIUtility.keyboardControl != 0 || (EventSystem.current != null &&
         EventSystem.current.currentSelectedGameObject != null &&
-        EventSystem.current.currentSelectedGameObject.GetComponent<IUpdateSelectedHandler>() != null;
+        EventSystem.current.currentSelectedGameObject.GetComponent<IUpdateSelectedHandler>() != null);
 }
 
 public class RTSCameraController : MonoBehaviour

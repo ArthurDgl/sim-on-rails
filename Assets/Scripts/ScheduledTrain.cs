@@ -11,6 +11,18 @@ public class ScheduledTrain : MultiTrain
 
     void Start()
     {
+        RebuildLogicalTrain();
+    }
+
+    // A train without a schedule (e.g. spawned from the train list) has no logical train.
+    public void RebuildLogicalTrain()
+    {
+        if (schedule == null || schedule.Count == 0)
+        {
+            logicalTrain = null;
+            return;
+        }
+
         logicalTrain = new LogicalTrain(schedule);
         logicalTrain.onTrainLaunched = Unpause;
     }
@@ -22,6 +34,8 @@ public class ScheduledTrain : MultiTrain
 
     bool SetNextGoal()
     {
+        manualGoal = false;
+
         if (!attached || splineManager == null || logicalTrain == null ||
             logicalTrain.schedule == null || logicalTrain.schedule.Count == 0)
         {
@@ -50,6 +64,14 @@ public class ScheduledTrain : MultiTrain
 
     public override void OnArrive()
     {
+        if (manualGoal)
+        {
+            manualGoal = false;
+            return;
+        }
+
+        if (logicalTrain == null) return;
+
         Debug.Log("Arrived at station.");
         StartCoroutine(logicalTrain.goToNextStation());
     }

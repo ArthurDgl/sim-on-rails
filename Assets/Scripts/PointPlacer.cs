@@ -32,6 +32,24 @@ public class PointPlacer : MonoBehaviour
     [SerializeField] private float junctionScale = 1.25f;
     [SerializeField] private Color branchColor = new Color(1f, 0.55f, 0f);
     [SerializeField] private float branchMarkerLift = 1f;
+    [Range(0f, 1f)]
+    [SerializeField] private float markerAlpha = 0.5f;
+    [Tooltip("Camera distance at which markers have their prefab size.")]
+    [SerializeField] private float markerReferenceDistance = 60f;
+    [SerializeField] private float markerMinScale = 0.4f;
+    [SerializeField] private float markerMaxScale = 25f;
+    private bool editingEnabled;
+
+    public bool EditingEnabled => editingEnabled;
+    [Header("Terrain Shade")]
+    [Range(0f, 1f)]
+    [SerializeField] private float vignetteStrength = 0.55f;
+    [Tooltip("Radius of the clear centre, as a fraction of the half screen size. Smaller values darken more of the screen.")]
+    [Range(0f, 1.2f)]
+    [SerializeField] private float vignetteSize = 0.5f;
+    [Tooltip("Multiplies the terrain albedo while editing; the terrain keeps its normal shade otherwise.")]
+    [SerializeField] private Color editingTerrainTint = new Color(0.78f, 0.88f, 1f);
+    [SerializeField] private float terrainTintSpeed = 5f;
 
     [Header("Dragging")]
     [SerializeField] private float dragThresholdPixels = 5f;
@@ -50,10 +68,16 @@ public class PointPlacer : MonoBehaviour
     public List<TerrainPoint> Points { get; } = new List<TerrainPoint>();
     public List<PointChain> Chains { get; } = new List<PointChain>();
     public List<PointJunction> Junctions { get; } = new List<PointJunction>();
+    public List<StationTrack> Stations { get; } = new List<StationTrack>();
     public TerrainPoint Selected { get; private set; }
 
     private TerrainPoint dragged;
     private TerrainPoint pendingLink;
+    private static Rect ToggleButtonRect => new Rect(Screen.width - 190f, 10f, 180f, 36f);
+    private PointChain insertChain;
+    private int insertIndex;
+    private Vector3 insertPosition;
+    private Vector2 pendingPlaceScreenPos;
     private Vector2 pressScreenPos;
     private Vector2 rightPressScreenPos;
     private bool dragMoved;
@@ -64,6 +88,11 @@ public class PointPlacer : MonoBehaviour
     private int nextChainId;
     private Material lineMaterial;
     private MaterialPropertyBlock propertyBlock;
+    private Material markerMaterial;
+    private float terrainTintBlend = -1f;
+    private Texture2D vignetteTexture;
+    private float vignetteTextureSize = -1f;
+    private readonly Dictionary<TerrainLayer, (Vector4 min, Vector4 max)> originalRemaps = new Dictionary<TerrainLayer, (Vector4, Vector4)>();
 
     private void Awake()
     {
@@ -95,10 +124,60 @@ public class PointPlacer : MonoBehaviour
         }
     }
 
+    public bool TryProjectToTerrain(float x, float z, out Vector3 position)
+    {
+        Terrain target = terrain != null ? terrain : Terrain.activeTerrain;
+        if (target == null)
+        {
+            position = default;
+            return false;
+        }
+
+        float height = target.SampleHeight(new Vector3(x, 0f, z)) + target.transform.position.y;
+        position = new Vector3(x, height + heightOffset, z);
+        return true;
+    }
+
+    public float EdgeMargin => edgeMargin;
+
+    public PointChain AddTrack(Vector3 start, Vector3 end, bool keepSeparate = false)
+    {
+        if (splineManager == null || pointPrefab == null)
+        {
+            Debug.LogError("PointPlacer: spline manager or point prefab is not assigned.");
+            return null;
+        }
+
+        PointChain chain = CreateChain();
+        chain.keepSeparate = keepSeparate;
+        CreatePoint(start, chain, 0);
+        CreatePoint(end, chain, 1);
+        RefreshChain(chain);
+        return chain;
+    }
+
+    public TrainStation AddStation(string stationName, Vector3 start, Vector3 end)
+    {
+        PointChain chain = AddTrack(start, end, keepSeparate: true);
+        if (chain == null) return null;
+
+        TrainStation station = new TrainStation(stationName, -1, false, 0.5f);
+        Stations.Add(new StationTrack { station = station, chain = chain });
+        SyncStations();
+        return station;
+    }
+
+    // Spline indices change on every rebuild, so station references are refreshed from their chains.
+    private void SyncStations()
+    {
+        foreach (StationTrack track in Stations)
+            track.station.splineIndex = track.chain != null && Chains.Contains(track.chain) ? track.chain.splineIndex : -1;
+    }
+
     private void Update()
     {
         Mouse mouse = Mouse.current;
-        if (mouse == null) return;
+        if (mouse == null || !editingEnabled) return;
 
         Vector2 screenPos = mouse.position.ReadValue();
 
@@ -121,12 +200,13 @@ public class PointPlacer : MonoBehaviour
         bool altHeld = keyboard != null && keyboard.altKey.isPressed;
         if (mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.isPressed && !altHeld)
             HandleLeftPress(screenPos);
-        else if (dragged != null && mouse.leftButton.isPressed)
+        else if ((dragged != null || insertChain != null) && mouse.leftButton.isPressed)
             HandleDrag(screenPos);
 
         if (mouse.leftButton.wasReleasedThisFrame)
         {
             CompletePendingLink();
+            CompletePendingInsert();
             if (!sculptWhileDragging)
             {
                 foreach (PointChain chain in pendingTerrainSculpt)
@@ -139,8 +219,10 @@ public class PointPlacer : MonoBehaviour
 
     private void LateUpdate()
     {
+        UpdateTerrainTint();
+
         Keyboard keyboard = Keyboard.current;
-        if (keyboard != null && !WorldInput.EditingText)
+        if (editingEnabled && keyboard != null && !WorldInput.EditingText)
         {
             if (keyboard.backspaceKey.wasPressedThisFrame) ClearAll();
             if (keyboard.deleteKey.wasPressedThisFrame) DeleteSelected();
@@ -149,24 +231,189 @@ public class PointPlacer : MonoBehaviour
 
         if (meshesDirty && dragged == null)
             RefreshTrackMeshes();
+
+        UpdateMarkerScales();
+    }
+
+    private void OnDestroy()
+    {
+        foreach (KeyValuePair<TerrainLayer, (Vector4 min, Vector4 max)> entry in originalRemaps)
+        {
+            if (entry.Key == null) continue;
+            entry.Key.diffuseRemapMin = entry.Value.min;
+            entry.Key.diffuseRemapMax = entry.Value.max;
+        }
+    }
+
+    private void UpdateTerrainTint()
+    {
+        if (terrain == null || terrain.terrainData == null) return;
+
+        float target = editingEnabled ? 1f : 0f;
+        float blend = terrainTintBlend < 0f
+            ? target
+            : Mathf.MoveTowards(terrainTintBlend, target, Time.unscaledDeltaTime * terrainTintSpeed);
+        if (Mathf.Approximately(blend, terrainTintBlend)) return;
+        terrainTintBlend = blend;
+
+        Color tint = Color.Lerp(Color.white, editingTerrainTint, blend);
+        TerrainLayer[] layers = terrain.terrainData.terrainLayers;
+
+        foreach (TerrainLayer layer in layers)
+        {
+            if (layer == null) continue;
+            if (!originalRemaps.TryGetValue(layer, out (Vector4 min, Vector4 max) original))
+            {
+                original = (layer.diffuseRemapMin, layer.diffuseRemapMax);
+                originalRemaps[layer] = original;
+            }
+
+            // URP scales layer albedo by (max - min).
+            Vector4 scale = original.max - original.min;
+            layer.diffuseRemapMin = original.min;
+            layer.diffuseRemapMax = original.min + new Vector4(scale.x * tint.r, scale.y * tint.g, scale.z * tint.b, scale.w);
+        }
+
+        terrain.terrainData.terrainLayers = layers;
+    }
+
+    private void UpdateMarkerScales()
+    {
+        if (cam == null || pointPrefab == null) return;
+
+        foreach (TerrainPoint point in Points)
+        {
+            if (point.marker != null)
+                point.marker.transform.localScale = MarkerScale(point, point == Selected);
+        }
+    }
+
+    private Vector3 MarkerScale(TerrainPoint point, bool selected)
+    {
+        float stateScale = selected ? selectedScale : (point.junction != null ? junctionScale : 1f);
+
+        float distance = cam.orthographic
+            ? cam.orthographicSize * 2f
+            : Vector3.Distance(cam.transform.position, point.position);
+        float distanceScale = Mathf.Clamp(distance / Mathf.Max(0.01f, markerReferenceDistance), markerMinScale, markerMaxScale);
+
+        return pointPrefab.transform.localScale * (stateScale * distanceScale);
+    }
+
+    private Material GetMarkerMaterial()
+    {
+        if (markerMaterial != null) return markerMaterial;
+
+        Renderer prefabRenderer = pointPrefab.GetComponentInChildren<Renderer>();
+        if (prefabRenderer == null) return null;
+
+        // Copy so the shared prefab material (also used by trains) stays opaque. URP Lit property names.
+        markerMaterial = new Material(prefabRenderer.sharedMaterial);
+        markerMaterial.SetFloat("_Surface", 1f);
+        markerMaterial.SetFloat("_Blend", 0f);
+        markerMaterial.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        markerMaterial.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        markerMaterial.SetFloat("_ZWrite", 0f);
+        markerMaterial.SetOverrideTag("RenderType", "Transparent");
+        markerMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        markerMaterial.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+
+        Color baseColor = markerMaterial.HasProperty(BaseColorId) ? markerMaterial.GetColor(BaseColorId) : Color.white;
+        baseColor.a = markerAlpha;
+        markerMaterial.SetColor(BaseColorId, baseColor);
+        return markerMaterial;
+    }
+
+    private void OnGUI()
+    {
+        DrawVignette();
+
+        string label = editingEnabled ? "Track Editing: On" : "Track Editing: Off";
+        if (GUI.Button(ToggleButtonRect, label))
+            SetEditing(!editingEnabled);
+    }
+
+    private void DrawVignette()
+    {
+        if (Event.current.type != EventType.Repaint || terrainTintBlend <= 0f) return;
+
+        if (vignetteTexture == null || !Mathf.Approximately(vignetteTextureSize, vignetteSize))
+        {
+            if (vignetteTexture != null) Destroy(vignetteTexture);
+            vignetteTexture = CreateVignetteTexture(vignetteSize);
+            vignetteTextureSize = vignetteSize;
+        }
+
+        Color previous = GUI.color;
+        GUI.color = new Color(0f, 0f, 0f, terrainTintBlend * vignetteStrength);
+        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), vignetteTexture, ScaleMode.StretchToFill, true);
+        GUI.color = previous;
+    }
+
+    private static Texture2D CreateVignetteTexture(float clearRadius)
+    {
+        const int size = 128;
+        Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            wrapMode = TextureWrapMode.Clamp,
+            hideFlags = HideFlags.HideAndDontSave
+        };
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Vector2 offset = new Vector2((x + 0.5f) / size - 0.5f, (y + 0.5f) / size - 0.5f) * 2f;
+                float alpha = Mathf.SmoothStep(clearRadius, clearRadius + 0.85f, offset.magnitude);
+                texture.SetPixel(x, y, new Color(1f, 1f, 1f, alpha));
+            }
+        }
+
+        texture.Apply();
+        return texture;
+    }
+
+    public void SetEditing(bool enabled)
+    {
+        editingEnabled = enabled;
+
+        if (!enabled)
+        {
+            Select(null);
+            dragged = null;
+            pendingLink = null;
+            insertChain = null;
+        }
+
+        foreach (TerrainPoint point in Points)
+        {
+            if (point.marker != null)
+                point.marker.SetActive(enabled);
+        }
+
+        foreach (PointChain chain in Chains)
+        {
+            if (chain.line != null)
+                chain.line.enabled = enabled;
+        }
     }
 
     private void HandleLeftPress(Vector2 screenPos)
     {
-        if (WorldInput.PointerOverUI)
+        if (WorldInput.PointerOverUI || ToggleButtonRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y)))
             return;
 
         TerrainPoint picked = PickPoint(screenPos);
-        if (HasAttachedTrain())
-        {
-            dragged = null;
-            if (picked != null) Select(picked);
-            Debug.LogWarning("PointPlacer: detach trains before editing the track.");
-            return;
-        }
         if (picked == null)
         {
             dragged = null;
+            if (TryHitSpline(screenPos, out insertChain, out insertIndex, out insertPosition))
+            {
+                pendingPlaceScreenPos = screenPos;
+                pressScreenPos = screenPos;
+                dragMoved = false;
+                return;
+            }
             TryPlacePoint(screenPos);
             return;
         }
@@ -196,17 +443,64 @@ public class PointPlacer : MonoBehaviour
             Select(target);
     }
 
+    // Pressing on a spline only places a point on release, so it can still become an insert-and-drag.
+    private void CompletePendingInsert()
+    {
+        if (insertChain == null) return;
+
+        insertChain = null;
+        if (!dragMoved)
+            TryPlacePoint(pendingPlaceScreenPos);
+    }
+
+    private bool TryHitSpline(Vector2 screenPos, out PointChain hitChain, out int hitIndex, out Vector3 hitPosition)
+    {
+        hitChain = null;
+        hitIndex = 0;
+        hitPosition = default;
+        if (cam == null || splineManager == null) return false;
+
+        float best = pickRadiusPixels * Mathf.Max(1f, Screen.height / 1080f);
+
+        foreach (PointChain chain in Chains)
+        {
+            if (chain.splineIndex < 0 || chain.points.Count < 2 || chain.keepSeparate) continue;
+
+            Vector3[] samples = splineManager.SamplePoints(chain.splineIndex, (chain.points.Count - 1) * samplesPerSegment + 1);
+            for (int i = 0; i < samples.Length - 1; i++)
+            {
+                Vector3 a = cam.WorldToScreenPoint(samples[i]);
+                Vector3 b = cam.WorldToScreenPoint(samples[i + 1]);
+                if (a.z < 0f || b.z < 0f) continue;
+
+                Vector2 ab = (Vector2)b - (Vector2)a;
+                float lengthSqr = ab.sqrMagnitude;
+                float t = lengthSqr > 0f ? Mathf.Clamp01(Vector2.Dot(screenPos - (Vector2)a, ab) / lengthSqr) : 0f;
+                float distance = Vector2.Distance(screenPos, (Vector2)a + ab * t);
+                if (distance >= best) continue;
+
+                best = distance;
+                hitChain = chain;
+                hitIndex = Mathf.Min(i / samplesPerSegment, chain.points.Count - 2) + 1;
+                hitPosition = Vector3.Lerp(samples[i], samples[i + 1], t);
+            }
+        }
+
+        return hitChain != null;
+    }
+
     private void HandleDrag(Vector2 screenPos)
     {
-        if (HasAttachedTrain())
-        {
-            dragged = null;
-            return;
-        }
         if (!dragMoved && Vector2.Distance(screenPos, pressScreenPos) < dragThresholdPixels)
             return;
 
         dragMoved = true;
+        if (insertChain != null)
+        {
+            dragged = CreatePoint(insertPosition, insertChain, insertIndex);
+            insertChain = null;
+            Select(dragged);
+        }
         if (pendingLink != null)
         {
             Select(pendingLink);
@@ -217,7 +511,7 @@ public class PointPlacer : MonoBehaviour
 
     #region Bounds
 
-    private bool IsInsidePlayableArea(Vector3 position)
+    public bool IsInsidePlayableArea(Vector3 position)
     {
         if (terrain == null || terrain.terrainData == null) return true;
 
@@ -263,7 +557,13 @@ public class PointPlacer : MonoBehaviour
 
         bool extendsSelected = Selected != null;
 
-        if (extendsSelected && IsMiddlePoint(Selected))
+        if (extendsSelected && Selected.chain.keepSeparate && TryGetEnd(Selected, out _))
+        {
+            ExtendSpecialTrack(Selected, position);
+            return;
+        }
+
+        if (extendsSelected && IsMiddlePoint(Selected) && !Selected.chain.keepSeparate)
         {
             TerrainPoint branchStart = CreatePoint(position, CreateChain(), 0);
             CreateSwitch(Selected, branchStart);
@@ -308,12 +608,14 @@ public class PointPlacer : MonoBehaviour
     private TerrainPoint CreatePoint(Vector3 position, PointChain chain, int insertAt)
     {
         GameObject marker = Instantiate(pointPrefab, position, Quaternion.identity, transform);
+        marker.SetActive(editingEnabled);
 
         TerrainPoint point = new TerrainPoint(0, position, marker) { chain = chain };
         chain.points.Insert(insertAt, point);
         Points.Add(point);
 
         Reindex(chain);
+        ApplyVisual(point, false);
         return point;
     }
 
@@ -342,6 +644,7 @@ public class PointPlacer : MonoBehaviour
         line.sharedMaterial = lineMaterial;
         line.startColor = lineColor;
         line.endColor = lineColor;
+        line.enabled = editingEnabled;
         return line;
     }
 
@@ -351,6 +654,7 @@ public class PointPlacer : MonoBehaviour
 
         point.marker = Instantiate(pointPrefab, point.position, Quaternion.identity, transform);
         Reindex(point.chain);
+        ApplyVisual(point, false);
     }
 
     #endregion
@@ -430,15 +734,18 @@ public class PointPlacer : MonoBehaviour
         bool isJunction = point.junction != null;
         bool isBranch = isJunction && point.junction.branch == point;
 
-        float scale = selected ? selectedScale : (isJunction ? junctionScale : 1f);
-        point.marker.transform.localScale = pointPrefab.transform.localScale * scale;
+        if (cam != null) point.marker.transform.localScale = MarkerScale(point, selected);
 
         Renderer markerRenderer = point.marker.GetComponentInChildren<Renderer>();
         if (markerRenderer == null) return;
 
+        Material transparent = GetMarkerMaterial();
+        if (transparent != null) markerRenderer.sharedMaterial = transparent;
+
         if (selected || isJunction)
         {
             Color color = selected ? selectedColor : (isBranch ? branchColor : junctionColor);
+            color.a = markerAlpha;
             markerRenderer.GetPropertyBlock(propertyBlock);
             propertyBlock.SetColor(BaseColorId, color);
             propertyBlock.SetColor(ColorId, color);
@@ -470,6 +777,9 @@ public class PointPlacer : MonoBehaviour
             Debug.LogWarning("PointPlacer: one of these points is already part of a junction.");
             return false;
         }
+
+        if (a.chain.keepSeparate || b.chain.keepSeparate)
+            return LinkSpecialTrack(a, b);
 
         bool aHasSpline = a.chain.points.Count >= 2;
         bool bHasSpline = b.chain.points.Count >= 2;
@@ -527,7 +837,11 @@ public class PointPlacer : MonoBehaviour
         bool bIsEnd = TryGetEnd(b, out _);
 
         if (aIsEnd && bIsEnd)
-            return a.chain == b.chain ? CloseLoop(a, b) : MergeChains(a, b);
+        {
+            if (a.chain == b.chain) return CloseLoop(a, b);
+            if (a.chain.keepSeparate || b.chain.keepSeparate) return CreateEmptyJunction(a, b);
+            return MergeChains(a, b);
+        }
 
         TerrainPoint host = bIsEnd ? a : b;
         TerrainPoint branch = bIsEnd ? b : a;
@@ -584,8 +898,80 @@ public class PointPlacer : MonoBehaviour
         return true;
     }
 
+    // Station and hangar tracks are never modified: any link to them goes through a junction at their end.
+    private bool LinkSpecialTrack(TerrainPoint a, TerrainPoint b)
+    {
+        if (a.chain.keepSeparate && b.chain.keepSeparate)
+        {
+            Debug.LogWarning("PointPlacer: connect stations and hangars through a regular track.");
+            return false;
+        }
+
+        TerrainPoint special = a.chain.keepSeparate ? a : b;
+        TerrainPoint other = special == a ? b : a;
+
+        if (!TryGetEnd(special, out _))
+        {
+            Debug.LogWarning("PointPlacer: connect from the first or last point of the station or hangar track.");
+            return false;
+        }
+
+        if (other.chain.points.Count <= 1 || TryGetEnd(other, out _))
+            return CreateEmptyJunction(special, other);
+
+        // The other point is in the middle of a spline: branch it to the special end through a connector track.
+        TerrainPoint connectorStart = CreatePoint(special.position, CreateChain(), 0);
+        CreateSwitch(other, connectorStart);
+
+        PointJunction junction = new PointJunction { source = special, main = connectorStart };
+        AddJunction(junction);
+        RebuildAllSplines();
+        RefreshJunctionVisuals(junction);
+        return true;
+    }
+
+    private void ExtendSpecialTrack(TerrainPoint special, Vector3 position)
+    {
+        PointChain chain = CreateChain();
+        TerrainPoint closing = CreatePoint(special.position, chain, 0);
+        TerrainPoint newPoint = CreatePoint(position, chain, 1);
+
+        PointJunction junction = new PointJunction { source = special, main = closing };
+        AddJunction(junction);
+        RebuildAllSplines();
+        RefreshJunctionVisuals(junction);
+        Select(newPoint);
+    }
+
+    // Joins a station/hangar end to another track without altering the special track, so its spline and stop position stay valid.
+    private bool CreateEmptyJunction(TerrainPoint a, TerrainPoint b)
+    {
+        if (a.chain.keepSeparate && b.chain.keepSeparate)
+        {
+            Debug.LogWarning("PointPlacer: connect stations and hangars through a regular track.");
+            return false;
+        }
+
+        TerrainPoint fixedEnd = a.chain.keepSeparate ? a : b;
+        TerrainPoint other = fixedEnd == a ? b : a;
+
+        TerrainPoint closing = AddJunctionEndPoint(other, fixedEnd.position);
+
+        PointJunction junction = new PointJunction { source = fixedEnd, main = closing };
+        AddJunction(junction);
+        RebuildAllSplines();
+        RefreshJunctionVisuals(junction);
+        return true;
+    }
+
     private bool CreateSwitch(TerrainPoint host, TerrainPoint branch)
     {
+        if (host.chain.keepSeparate || branch.chain.keepSeparate)
+        {
+            Debug.LogWarning("PointPlacer: stations and hangars can only be joined end to end with another track.");
+            return false;
+        }
+
         PointChain mainChain = host.chain;
         int hostIndex = mainChain.points.IndexOf(host);
 
@@ -649,8 +1035,17 @@ public class PointPlacer : MonoBehaviour
     private void AddJunctionMember(TerrainPoint member, PointJunction junction)
     {
         member.junction = junction;
-        if (member.marker != null)
-            member.marker.transform.position = MarkerPosition(member);
+        if (member.marker == null) return;
+
+        // One marker per junction: only the source stays visible and pickable.
+        if (member != junction.source)
+        {
+            Destroy(member.marker);
+            member.marker = null;
+            return;
+        }
+
+        member.marker.transform.position = MarkerPosition(member);
     }
 
     private void DissolveJunction(PointJunction junction)
@@ -697,11 +1092,6 @@ public class PointPlacer : MonoBehaviour
     public void DeleteSelected()
     {
         if (Selected == null) return;
-        if (HasAttachedTrain())
-        {
-            Debug.LogWarning("PointPlacer: detach trains before editing the track.");
-            return;
-        }
 
         dragged = null;
 
@@ -820,6 +1210,7 @@ public class PointPlacer : MonoBehaviour
         }
 
         RedrawChainAndNeighbors(chain);
+        SyncStations();
         UpdateTerrainPath(chain, sculpt);
     }
 
@@ -915,7 +1306,7 @@ public class PointPlacer : MonoBehaviour
         if (splineManager == null) return;
 
         meshesDirty = true;
-        InvalidateTrainRoutes();
+        List<Train> detachedTrains = InvalidateTrainRoutes();
         splineManager.ClearSplines();
 
         foreach (PointChain chain in Chains)
@@ -929,6 +1320,11 @@ public class PointPlacer : MonoBehaviour
 
         foreach (PointJunction junction in Junctions)
             ConnectJunction(junction);
+
+        SyncStations();
+
+        foreach (Train train in detachedTrains)
+            ReattachTrain(train);
 
         foreach (PointChain chain in Chains)
             RedrawLine(chain);
@@ -948,12 +1344,6 @@ public class PointPlacer : MonoBehaviour
 
     public void ClearAll()
     {
-        if (HasAttachedTrain())
-        {
-            Debug.LogWarning("PointPlacer: detach trains before editing the track.");
-            return;
-        }
-
         Select(null);
         dragged = null;
 
@@ -972,6 +1362,7 @@ public class PointPlacer : MonoBehaviour
         Points.Clear();
         Chains.Clear();
         Junctions.Clear();
+        Stations.Clear();
         pendingTerrainSculpt.Clear();
         if (terrainFlattener != null)
             terrainFlattener.ClearPaths();
@@ -984,18 +1375,19 @@ public class PointPlacer : MonoBehaviour
         meshesDirty = true;
     }
 
-    private bool HasAttachedTrain()
+    private List<Train> InvalidateTrainRoutes()
     {
-        foreach (Train train in FindObjectsByType<Train>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-            if (train.splineManager == splineManager && train.attached) return true;
-        return false;
-    }
+        List<Train> detached = new List<Train>();
 
-    private void InvalidateTrainRoutes()
-    {
         foreach (Train train in FindObjectsByType<Train>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
             if (train.splineManager != splineManager) continue;
+
+            if (train.attached)
+            {
+                detached.Add(train);
+                train.attached = false;
+            }
 
             train.history?.splineIndices.Clear();
             train.history?.isReversed.Clear();
@@ -1009,6 +1401,42 @@ public class PointPlacer : MonoBehaviour
                 foreach (TrainStation station in scheduled.schedule)
                     if (station != null) station.splineIndex = -1;
         }
+
+        return detached;
+    }
+
+    // Puts a train back on the closest point of the rebuilt track.
+    private void ReattachTrain(Train train)
+    {
+        Vector3 position = train.transform.position;
+        float best = float.PositiveInfinity;
+        int bestSpline = -1;
+        float bestT = 0f;
+
+        for (int index = 0; index < splineManager.SplineCount(); index++)
+        {
+            int count = splineManager.GetSpline(index).points.Count;
+            if (count < 2) continue;
+
+            int sampleCount = (count - 1) * samplesPerSegment + 1;
+            Vector3[] samples = splineManager.SamplePoints(index, sampleCount);
+            for (int i = 0; i < sampleCount; i++)
+            {
+                float distance = (samples[i] - position).sqrMagnitude;
+                if (distance >= best) continue;
+
+                best = distance;
+                bestSpline = index;
+                bestT = i / (float)(sampleCount - 1);
+            }
+        }
+
+        if (bestSpline < 0) return;
+
+        train.currentT = bestT;
+        train.InitializeHistory(bestSpline, false);
+        train.transform.position = splineManager.ComputePoint(bestSpline, bestT);
+        train.attached = true;
     }
 
     private void RefreshTrackMeshes()

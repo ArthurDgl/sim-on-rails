@@ -212,8 +212,9 @@ public class SplineManager : MonoBehaviour
         float distance = 0f;
         for (int i = 0; i < path.Count; i++)
         {
-            float startT = i == 0 ? currentT : 0f;
-            float endT = i == path.Count - 1 ? lastT : 1f;
+            bool forward = path[i].isGoingForward;
+            float startT = i == 0 ? currentT : (forward ? 0f : 1f);
+            float endT = i == path.Count - 1 ? lastT : (forward ? 1f : 0f);
             distance += ApproximateSplineLength(path[i].splineIndex, startT: startT, endT: endT);
         }
         return distance;

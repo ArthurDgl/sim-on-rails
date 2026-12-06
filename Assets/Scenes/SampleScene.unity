@@ -302,12 +302,22 @@ MonoBehaviour:
   junctionScale: 1.25
   branchColor: {r: 1, g: 0.55, b: 0, a: 1}
   branchMarkerLift: 1
-  selectNewPointAfterLink: 0
+  markerAlpha: 0.5
+  markerReferenceDistance: 180
+  markerMinScale: 0.4
+  markerMaxScale: 25
+  vignetteStrength: 0.2
+  vignetteSize: 0
+  editingTerrainTint: {r: 0.78, g: 0.88, b: 1, a: 1}
+  terrainTintSpeed: 5
   dragThresholdPixels: 5
   splineManager: {fileID: 413440687}
   samplesPerSegment: 20
   lineWidth: 0.3
   lineColor: {r: 0.17878835, g: 0.93207544, b: 0.0052758222, a: 1}
+  terrainFlattener: {fileID: 0}
+  sculptTerrain: 1
+  sculptWhileDragging: 0
 --- !u!4 &377211167
 Transform:
   m_ObjectHideFlags: 0
@@ -741,7 +751,7 @@ MonoBehaviour:
   brake: 0
   maxBrake: 500
   brakeStoppingVelocity: 0.5
-  maxStoppingDistanceMargin: 5
+  maxStoppingDistanceMargin: 25
   minStoppingDistanceMargin: 0.2
   carLength: 15
   pathFollowing:
@@ -964,7 +974,7 @@ MonoBehaviour:
   brake: 0
   maxBrake: 500
   brakeStoppingVelocity: 0.1
-  maxStoppingDistanceMargin: 5
+  maxStoppingDistanceMargin: 25
   minStoppingDistanceMargin: 0.2
   carLength: 15
   pathFollowing:

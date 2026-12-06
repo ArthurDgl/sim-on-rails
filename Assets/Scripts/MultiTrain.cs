@@ -23,6 +23,8 @@ public class MultiTrain : Train
         {
             StepResult stepResult = splineManager.StepDistance(newSplineIndex, lastT, -carSpacing * (currentReversed ? -1f : 1f), useStraightLineDistance: true);
             lastT = stepResult.newT;
+            // Cars that would sit before the start of the track (e.g. in a hangar) have no spline to record.
+            if (stepResult.reachedEnd && stepResult.newSplineIndex < 0) break;
             if (stepResult.reachedEnd){
                 newSplineIndex = stepResult.newSplineIndex;
                 currentReversed = stepResult.reverseDirection;
@@ -78,6 +80,18 @@ public class MultiTrain : Train
         });
     }
 
+    protected override float[] GetCarHeights(out float gap)
+    {
+        gap = carSpacing;
+
+        TrainGraphics[] graphics = GetTrainGraphics();
+        float[] heights = new float[graphics.Length];
+        for (int i = 0; i < graphics.Length; i++)
+            heights[i] = transform.position.y + graphics[i].centerOffset.y;
+
+        return heights;
+    }
+
     public override TrainGraphics[] GetTrainGraphics()
     {
         TrainGraphics[] result = new TrainGraphics[numberOfCars];
@@ -85,7 +99,7 @@ public class MultiTrain : Train
 
         int i = 1;
         IterateOverLatterCars((t, historyDepth) => {
-            result[i] = ComputeTrainGraphics(getSplineIndex(historyDepth), t, getIsReversed(historyDepth));
+            result[i] = ComputeTrainGraphics(getSplineIndex(historyDepth), t, getIsReversed(historyDepth), historyDepth);
             i++;
         });
 

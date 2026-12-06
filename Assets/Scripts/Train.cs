@@ -123,6 +123,14 @@ public class PathFollowing
 public class Train : MonoBehaviour
 {
     private const int BogeyPositionIterations = 10;
+    private const float ProfileStep = 4f;
+    private const float MaxLookAhead = 300f;
+    private const float StopSimulationStep = 0.1f;
+    private const float MaxStopSimulationTime = 60f;
+    private const float BrakeHoldMaxVelocity = 3f;
+    private const float BrakeHoldAcceleration = 0.05f;
+
+    private bool brakeLocked;
 
     public SplineManager splineManager;
 
@@ -176,7 +184,7 @@ public class Train : MonoBehaviour
 
     public float brakeStoppingVelocity = 0.1f;
 
-    public float maxStoppingDistanceMargin = 5f;
+    public float maxStoppingDistanceMargin = 25f;
 
     public float minStoppingDistanceMargin = 0.2f;
 
@@ -189,6 +197,19 @@ public class Train : MonoBehaviour
     public PathPosition goal;
 
     public PathStop realGoal;
+
+    // True while driving to a player-chosen goal, so schedules do not take over on arrival.
+    [System.NonSerialized] public bool manualGoal;
+
+    public bool DriveTo(PathStop stop)
+    {
+        realGoal = stop;
+        pathFollowing = null;
+        StartDriveToGoal();
+        autoDrive = pathFollowing != null;
+        manualGoal = autoDrive;
+        return autoDrive;
+    }
 
     void Awake()
     {
@@ -218,7 +239,7 @@ public class Train : MonoBehaviour
         }
     }
 
-    PathPosition GetCurrentPathPosition()
+    public PathPosition GetCurrentPathPosition()
     {
         return new PathPosition
         {
@@ -359,11 +380,23 @@ public class Train : MonoBehaviour
 
     public void AutoDrive()
     {
-        if (autoDrive && pathFollowing.HasNextStop())
+        if (!autoDrive) return;
+
+        // The path ran out before the goal (overshoot): stop instead of coasting on the last throttle.
+        if (pathFollowing == null)
         {
-            float distanceToTarget = GetDistanceToNextStop();
-            (throttle, brake) = AutoDriveTo(distanceToTarget);
+            Debug.LogWarning("Train overshot its goal; stopping.", this);
+            throttle = 0f;
+            brake = 1f;
+            autoDrive = false;
+            manualGoal = false;
+            return;
         }
+
+        if (!pathFollowing.HasNextStop()) return;
+
+        float distanceToTarget = GetDistanceToNextStop();
+        (throttle, brake) = AutoDriveTo(distanceToTarget);
     }
 
     public (float throttle, float brake) AutoDriveTo(float distanceToTarget)
@@ -422,6 +455,21 @@ public class Train : MonoBehaviour
 
     public void ApplyStopCondition()
     {
+        bool holding = brake > 0f && throttle <= 0f;
+
+        // On a slope the brakes can settle at a slow constant speed instead of reaching a standstill; lock that too.
+        bool stalled = Mathf.Abs(velocity) < brakeStoppingVelocity ||
+            (Mathf.Abs(velocity) < BrakeHoldMaxVelocity && Mathf.Abs(acceleration) < BrakeHoldAcceleration);
+
+        if (!holding) brakeLocked = false;
+        else if (stalled) brakeLocked = true;
+
+        if (brakeLocked)
+        {
+            velocity = 0f;
+            acceleration = 0f;
+        }
+
         if (brake > 0f && Mathf.Abs(velocity) < brakeStoppingVelocity)
         {
             velocity = 0f;
@@ -451,10 +499,102 @@ public class Train : MonoBehaviour
         return maxBrake;
     }
 
+    // Simulates braking along the planned route: drag from brake and damping, plus gravity averaged over the whole train.
     public float EstimateStoppingDistance()
     {
-        float k = GetEffectiveMaxBrake() / GetEffectiveMass();
-        return (Mathf.Abs(velocity) - brakeStoppingVelocity) / k;
+        float speed = Mathf.Abs(velocity);
+        if (speed <= brakeStoppingVelocity) return 0f;
+
+        float k = GetEffectiveMaxBrake() / GetEffectiveMass() + damping;
+        float levelDistance = (speed - brakeStoppingVelocity) / k;
+
+        float[] ahead = SampleHeightsAhead(Mathf.Min(MaxLookAhead, levelDistance * 2f + 4f * ProfileStep));
+        float[] carHeights = GetCarHeights(out float carGap);
+        float trainLength = (carHeights.Length - 1) * carGap;
+        float window = trainLength >= 1f ? trainLength : ProfileStep;
+
+        float HeightAt(float x)
+        {
+            if (x >= 0f || ahead.Length < 2)
+            {
+                float u = Mathf.Max(x, 0f) / ProfileStep;
+                if (u >= ahead.Length - 1) return ahead[ahead.Length - 1];
+                int i = (int)u;
+                return Mathf.Lerp(ahead[i], ahead[i + 1], u - i);
+            }
+
+            if (trainLength < 1f)
+                return ahead[0] + (ahead[1] - ahead[0]) / ProfileStep * x;
+
+            float behind = Mathf.Min(-x / carGap, carHeights.Length - 1);
+            int car = Mathf.Min((int)behind, carHeights.Length - 2);
+            return ahead[0] + Mathf.Lerp(carHeights[car], carHeights[car + 1], behind - car) - carHeights[0];
+        }
+
+        float position = 0f;
+        float v = speed;
+        for (float time = 0f; v > brakeStoppingVelocity; time += StopSimulationStep)
+        {
+            // Brakes cannot hold this slope: fall back to the level-track estimate so the train can still move.
+            if (time > MaxStopSimulationTime) return levelDistance;
+
+            float slope = (HeightAt(position) - HeightAt(position - window)) / window;
+            v += (-k * v - 9.81f * slope) * StopSimulationStep;
+            position += Mathf.Max(v, 0f) * StopSimulationStep;
+        }
+
+        return position;
+    }
+
+    // Heights of the track under the head, sampled every ProfileStep along the planned route.
+    private float[] SampleHeightsAhead(float length)
+    {
+        int count = Mathf.CeilToInt(length / ProfileStep) + 1;
+        float[] heights = new float[count];
+        heights[0] = transform.position.y;
+
+        int spline = attachedTo;
+        float t = currentT;
+        bool reversed = isReversed;
+        int pathIndex = 0;
+
+        for (int i = 1; i < count; i++)
+        {
+            int preferSpline = -1;
+            int preferDirection = -1;
+            if (pathFollowing != null && pathIndex + 1 < pathFollowing.path.Count)
+            {
+                preferSpline = pathFollowing.path[pathIndex + 1].splineIndex;
+                preferDirection = pathFollowing.path[pathIndex + 1].isGoingForward ? 1 : 0;
+            }
+
+            StepResult step = splineManager.StepDistance(spline, t, ProfileStep * (reversed ? -1f : 1f), preferSplineIndex: preferSpline, preferDirection: preferDirection);
+
+            if (step.reachedEnd && step.newSplineIndex < 0)
+            {
+                for (int j = i; j < count; j++) heights[j] = step.position.y;
+                break;
+            }
+
+            if (step.reachedEnd)
+            {
+                if (step.newSplineIndex != spline) pathIndex++;
+                spline = step.newSplineIndex;
+                reversed ^= step.reverseDirection;
+            }
+
+            t = step.newT;
+            heights[i] = step.position.y;
+        }
+
+        return heights;
+    }
+
+    // Heights of each car from the head backwards, and the gap between consecutive cars.
+    protected virtual float[] GetCarHeights(out float gap)
+    {
+        gap = 0f;
+        return new[] { transform.position.y };
     }
 
     protected virtual void OnDrawGizmos()
@@ -475,30 +615,58 @@ public class Train : MonoBehaviour
         Gizmos.DrawLine(frontBogey, rearBogey);
     }
 
-    public (Vector3, Vector3) GetBogeyPositions(int splineIndex, float t)
+    public (Vector3, Vector3) GetBogeyPositions(int splineIndex, float t, int plusSpline = -1, int plusDirection = -1, int minusSpline = -1, int minusDirection = -1)
     {
         float optimalDistance = carLength / 2f;
-        StepResult frontStep = splineManager.StepDistance(splineIndex, t, optimalDistance, useStraightLineDistance: true);
-        StepResult rearStep = splineManager.StepDistance(splineIndex, t, -optimalDistance, useStraightLineDistance: true);
+        StepResult frontStep = splineManager.StepDistance(splineIndex, t, optimalDistance, useStraightLineDistance: true, preferSplineIndex: plusSpline, preferDirection: plusDirection);
+        StepResult rearStep = splineManager.StepDistance(splineIndex, t, -optimalDistance, useStraightLineDistance: true, preferSplineIndex: minusSpline, preferDirection: minusDirection);
         for (int i = 0; i < BogeyPositionIterations; i++)
         {
             float currentDistance = (frontStep.position - rearStep.position).magnitude;
             float error = currentDistance - carLength;
             if (Mathf.Abs(error) < 0.01f) break;
             float adjustment = error / 2f;
-            frontStep = splineManager.StepDistance(splineIndex, t, optimalDistance - adjustment, useStraightLineDistance: true);
-            rearStep = splineManager.StepDistance(splineIndex, t, -optimalDistance - adjustment, useStraightLineDistance: true);
+            frontStep = splineManager.StepDistance(splineIndex, t, optimalDistance - adjustment, useStraightLineDistance: true, preferSplineIndex: plusSpline, preferDirection: plusDirection);
+            rearStep = splineManager.StepDistance(splineIndex, t, -optimalDistance - adjustment, useStraightLineDistance: true, preferSplineIndex: minusSpline, preferDirection: minusDirection);
         }
         return (frontStep.position, rearStep.position);
     }
 
-    public (Vector3, Vector3, Vector3) GetGraphicsPosition(int splineIndex, float t)
+    public (Vector3, Vector3, Vector3) GetGraphicsPosition(int splineIndex, float t, int plusSpline = -1, int plusDirection = -1, int minusSpline = -1, int minusDirection = -1)
     {
-        (Vector3 front, Vector3 rear) = GetBogeyPositions(splineIndex, t);
+        (Vector3 front, Vector3 rear) = GetBogeyPositions(splineIndex, t, plusSpline, plusDirection, minusSpline, minusDirection);
         return (front, rear, (front + rear) / 2f);
     }
 
-    public TrainGraphics ComputeTrainGraphics(int attachedTo = -1, float currentT = 0f, bool isReversed = false)
+    // Bogeys that cross a switch must take the branch the train actually travels, not the switch's current setting.
+    private void GetBogeyPreferences(int historyDepth, bool reversed, out int plusSpline, out int plusDirection, out int minusSpline, out int minusDirection)
+    {
+        int aheadSpline = -1, aheadDirection = -1, behindSpline = -1, behindDirection = -1;
+
+        if (historyDepth > 0)
+        {
+            aheadSpline = getSplineIndex(historyDepth - 1);
+            aheadDirection = getIsReversed(historyDepth - 1) ? 0 : 1;
+        }
+        else if (pathFollowing != null && pathFollowing.path.Count > 1)
+        {
+            aheadSpline = pathFollowing.NextPosition.splineIndex;
+            aheadDirection = pathFollowing.NextPosition.isGoingForward ? 1 : 0;
+        }
+
+        if (historyDepth + 1 < history.splineIndices.Count)
+        {
+            behindSpline = getSplineIndex(historyDepth + 1);
+            behindDirection = getIsReversed(historyDepth + 1) ? 1 : 0;
+        }
+
+        plusSpline = reversed ? behindSpline : aheadSpline;
+        plusDirection = reversed ? behindDirection : aheadDirection;
+        minusSpline = reversed ? aheadSpline : behindSpline;
+        minusDirection = reversed ? aheadDirection : behindDirection;
+    }
+
+    public TrainGraphics ComputeTrainGraphics(int attachedTo = -1, float currentT = 0f, bool isReversed = false, int historyDepth = 0)
     {
         if (attachedTo == -1)
         {
@@ -506,7 +674,8 @@ public class Train : MonoBehaviour
             currentT = this.currentT;
             isReversed = this.isReversed;
         }
-        (Vector3 front, Vector3 rear, Vector3 center) = GetGraphicsPosition(attachedTo, currentT);
+        GetBogeyPreferences(historyDepth, isReversed, out int plusSpline, out int plusDirection, out int minusSpline, out int minusDirection);
+        (Vector3 front, Vector3 rear, Vector3 center) = GetGraphicsPosition(attachedTo, currentT, plusSpline, plusDirection, minusSpline, minusDirection);
         Vector3 tangent = splineManager.ComputeTangent(attachedTo, currentT, isReversed);
         Vector3 normal = Vector3.Cross(tangent, Vector3.up).normalized;
         TrainGraphics graphics = new TrainGraphics

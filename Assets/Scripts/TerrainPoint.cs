@@ -26,10 +26,19 @@ public class PointChain
     public int splineIndex = -1;
     public LineRenderer line;
 
+    // Station and hangar tracks are never merged into another chain, only joined through junctions.
+    public bool keepSeparate;
+
     public PointChain(int id)
     {
         this.id = id;
     }
+}
+
+public class StationTrack
+{
+    public TrainStation station;
+    public PointChain chain;
 }
 
 public class PointJunction
